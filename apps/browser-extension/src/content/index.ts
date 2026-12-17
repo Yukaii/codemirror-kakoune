@@ -5,7 +5,7 @@ import { CM6OverlayEditor } from "../adapter/cm6-overlay";
 import { OverlayController } from "../ui/overlay";
 import { isDomainEnabled, loadSettings } from "../storage";
 import { browserAPI } from "../browser-api";
-import type { ExtensionSettings, MessageType } from "../types";
+import { DEFAULT_SETTINGS, type ExtensionSettings, type MessageType } from "../types";
 
 class ContentScriptManager {
   private settings: ExtensionSettings | null = null;
@@ -89,8 +89,10 @@ class ContentScriptManager {
     if (browserAPI?.storage?.onChanged) {
       browserAPI.storage.onChanged.addListener((changes, area) => {
         if (area === "sync" || area === "local") {
-          if (changes.kakoune_settings && changes.kakoune_settings.newValue) {
-            this.applySettingsUpdate(changes.kakoune_settings.newValue);
+          const stored = changes.kakoune_settings?.newValue;
+          if (stored && typeof stored === "object") {
+            // Same merge as loadSettings(): settings saved by an older version may lack newer keys.
+            this.applySettingsUpdate({ ...DEFAULT_SETTINGS, ...(stored as Partial<ExtensionSettings>) });
           }
         }
       });

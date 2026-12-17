@@ -9,21 +9,21 @@
     "typecheck": "tsc -p tsconfig.json"
   },
   "dependencies": {
-    "@codemirror/autocomplete": "^6.20.2",
-    "@codemirror/commands": "^6.10.3",
+    "@codemirror/autocomplete": "^6.20.4",
+    "@codemirror/commands": "^6.11.2",
     "@codemirror/lang-javascript": "^6.2.5",
-    "@codemirror/language": "^6.12.3",
-    "@codemirror/lint": "^6.9.6",
-    "@codemirror/search": "^6.7.0",
-    "@codemirror/state": "^6.6.0",
-    "@codemirror/view": "^6.43.0",
-    "@lezer/highlight": "^1.2.3",
+    "@codemirror/language": "^6.13.1",
+    "@codemirror/lint": "^6.9.8",
+    "@codemirror/search": "^6.7.3",
+    "@codemirror/state": "^6.7.6",
+    "@codemirror/view": "^6.44.3",
+    "@lezer/highlight": "^1.2.5",
     "codemirror": "^6.0.2",
     "codemirror-kakoune": "workspace:*"
   },
   "devDependencies": {
-    "@types/codemirror": "^5.60.16",
+    "@types/codemirror": "^5.60.18",
     "typescript": "^6.0.3",
-    "vite": "^8.0.14"
+    "vite": "^8.4.4"
   }
 }

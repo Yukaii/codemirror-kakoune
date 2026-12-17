@@ -1,0 +1,24 @@
+# kakrc for the browser build of Kakoune.
+#
+# The stock kakrc discovers colorschemes and autoload scripts with %sh{},
+# but there is no shell (no fork/exec) inside WebAssembly. This file does
+# the same job without one; the build script appends one `source` line per
+# bundled rc script below the marker at the end.
+
+def -params 1 -docstring "colorscheme <name>: enable named colorscheme
+available: @COLORSCHEMES@" \
+  colorscheme %{
+    try %{
+        source "%val{config}/colors/%arg{1}.kak"
+    } catch %{
+        try %{
+            source "%val{runtime}/colors/%arg{1}.kak"
+        } catch %{
+            fail "No such colorscheme %arg{1}.kak"
+        }
+    }
+}
+
+colorscheme default
+
+# --- autoload (generated) ---

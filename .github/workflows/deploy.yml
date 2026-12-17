@@ -37,6 +37,12 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Set up Emscripten (Kakoune WebAssembly build)
+        uses: mymindstorm/setup-emsdk@v16
+        with:
+          version: 7.0.1
+          actions-cache-folder: emsdk-cache
+
       - name: Build Playground
         run: pnpm build:playground && pnpm build:cm5 && mkdir -p apps/playground/dist/cm5 && cp -R apps/playground-cm5/dist/. apps/playground/dist/cm5/
 

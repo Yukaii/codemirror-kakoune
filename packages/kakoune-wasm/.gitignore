@@ -1,0 +1,5 @@
+.kakoune/
+.build/
+dist/
+src/wasm/kak.mjs
+src/wasm/kak.wasm

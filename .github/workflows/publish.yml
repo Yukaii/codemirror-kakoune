@@ -52,7 +52,7 @@ jobs:
           pnpm --filter codemirror-kakoune exec npm version ${{ inputs.version }} --no-git-tag-version
           node scripts/sync-jsr-version.mjs
           VERSION=$(node -p "require('./packages/codemirror-kakoune/package.json').version")
-          git add package.json packages/codemirror-kakoune/package.json packages/codemirror-kakoune/jsr.json packages/kakoune-core/package.json packages/kakoune-core/jsr.json packages/codemirror-kakoune-cm5/package.json packages/codemirror-kakoune-cm5/jsr.json
+          git add package.json packages/codemirror-kakoune/package.json packages/codemirror-kakoune/jsr.json packages/kakoune-core/package.json packages/kakoune-core/jsr.json packages/codemirror-kakoune-cm5/package.json packages/codemirror-kakoune-cm5/jsr.json packages/kakoune-wasm/package.json
           git commit -m "chore(release): v$VERSION"
           git tag -a "v$VERSION" -m "v$VERSION"
           git push origin HEAD:${{ github.ref_name }}
@@ -60,6 +60,12 @@ jobs:
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
+
+      - name: Set up Emscripten (Kakoune WebAssembly build)
+        uses: mymindstorm/setup-emsdk@v16
+        with:
+          version: 7.0.1
+          actions-cache-folder: emsdk-cache
 
       - name: Run tests
         run: pnpm test
@@ -73,6 +79,7 @@ jobs:
       - name: Publish to NPM
         run: |
           pnpm --filter kakoune-core-js publish --access public --no-git-checks
+          pnpm --filter kakoune-wasm publish --access public --no-git-checks
           pnpm --filter codemirror-kakoune publish --access public --no-git-checks
           pnpm --filter codemirror-kakoune-cm5 publish --access public --no-git-checks
         env:

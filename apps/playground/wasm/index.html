@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, interactive-widget=overlays-content" />
+    <title>CodeMirror Kakoune Playground (WASM)</title>
+  </head>
+  <body data-theme="night">
+    <main class="shell">
+      <header class="bar">
+        <div class="brand-container">
+          <span class="brand">codemirror-kakoune</span>
+          <nav class="playground-nav" aria-label="Playground versions">
+            <a href="../">CM6</a>
+            <a href="../cm5/">CM5</a>
+            <a href="./" aria-current="page">WASM</a>
+          </nav>
+          <a href="https://github.com/Yukaii/codemirror-kakoune" class="github-link" target="_blank" rel="noopener noreferrer" aria-label="GitHub Repository">↗</a>
+        </div>
+        <div class="controls">
+          <span class="state">mode: <strong id="mode-pill">loading…</strong></span>
+        </div>
+      </header>
+
+      <div id="editor" class="wasm-editors">
+        <div id="editor-main" class="wasm-pane"></div>
+        <div id="editor-notes" class="wasm-pane"></div>
+      </div>
+
+      <footer class="footer"><span>real <a href="https://kakoune.org" target="_blank" rel="noopener noreferrer">kakoune</a> compiled to WebAssembly, rendered by <a href="https://codemirror.net" target="_blank" rel="noopener noreferrer">CodeMirror 6</a></span></footer>
+    </main>
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>

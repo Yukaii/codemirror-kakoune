@@ -693,3 +693,20 @@ body[data-theme="sepia"] .register-popover {
     font-size: 16px;
   }
 }
+
+/* WASM page: two editors, one Kakoune server */
+.wasm-editors {
+  display: grid;
+  grid-template-rows: 3fr 1fr;
+  gap: 1px;
+  background: var(--panel-border);
+}
+.wasm-pane {
+  min-height: 0;
+  display: flex;
+  background: var(--panel);
+}
+.wasm-pane .cm-editor {
+  flex: 1;
+  min-width: 0;
+}

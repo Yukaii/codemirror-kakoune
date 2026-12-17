@@ -44,12 +44,12 @@
     "codemirror": ">=5.0.0 <6"
   },
   "devDependencies": {
+    "@types/codemirror": "^5.60.18",
     "@types/jest": "^30.0.0",
-    "@types/codemirror": "^5.60.16",
-    "codemirror": "^5.65.20",
-    "jest": "^30.4.2",
-    "jest-environment-jsdom": "^30.4.1",
-    "ts-jest": "^29.4.11",
+    "codemirror": "^5.65.21",
+    "jest": "^30.5.2",
+    "jest-environment-jsdom": "^30.5.2",
+    "ts-jest": "^29.4.15",
     "typescript": "^6.0.3"
   }
 }

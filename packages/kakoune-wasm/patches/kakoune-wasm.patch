@@ -1,0 +1,812 @@
+diff --git a/src/completion.cc b/src/completion.cc
+index 52e51668..2e9f4fd2 100644
+--- a/src/completion.cc
++++ b/src/completion.cc
+@@ -1,4 +1,6 @@
+ #include "completion.hh"
++
++#include <cstdlib>
+ #include "file.hh"
+ #include "context.hh"
+ #include "option_types.hh"
+diff --git a/src/event_manager.cc b/src/event_manager.cc
+index 01838de6..ccbbec55 100644
+--- a/src/event_manager.cc
++++ b/src/event_manager.cc
+@@ -118,7 +118,16 @@ bool EventManager::handle_next_events(EventMode mode, sigset_t* sigmask, Optiona
+         auto secs = std::chrono::duration_cast<std::chrono::seconds>(nsecs);
+         return timespec{(time_t)secs.count(), (long)(nsecs - secs).count()};
+     });
++#ifdef __EMSCRIPTEN__
++    // Never block in the browser: the JS host drives us via kak_tick().
++    ts = timespec{0, 0};
++    bool any_fd = false;
++    for (auto& watcher : m_fd_watchers)
++        any_fd |= watcher->fd() != -1;
++    int res = any_fd ? pselect(max_fd + 1, &rfds, &wfds, &efds, &*ts, sigmask) : 0;
++#else
+     int res = pselect(max_fd + 1, &rfds, &wfds, &efds, ts ? &*ts : nullptr, sigmask);
++#endif
+ 
+     // copy forced fds *after* select, so that signal handlers can write to
+     // m_forced_fd, interupt select, and directly be serviced.
+diff --git a/src/event_manager.hh b/src/event_manager.hh
+index f13c43f1..0de0cce5 100644
+--- a/src/event_manager.hh
++++ b/src/event_manager.hh
+@@ -107,6 +107,16 @@ private:
+     friend class Timer;
+     Vector<FDWatcher*, MemoryDomain::Events> m_fd_watchers;
+     Vector<Timer*, MemoryDomain::Events>     m_timers;
++#ifdef __EMSCRIPTEN__
++public:
++    TimePoint next_timer_date() const
++    {
++        TimePoint res = TimePoint::max();
++        for (auto* timer : m_timers)
++            res = std::min(res, timer->next_date());
++        return res;
++    }
++#endif
+     fd_set m_forced_fd;
+     bool   m_has_forced_fd = false;
+ 
+diff --git a/src/file.cc b/src/file.cc
+index d21a3001..9f6fc3df 100644
+--- a/src/file.cc
++++ b/src/file.cc
+@@ -459,6 +459,9 @@ String get_kak_binary_path()
+         buffer[res] = '\0';
+         return buffer;
+     }
++#elif defined(__EMSCRIPTEN__)
++    (void)buffer;
++    return "/kak/bin/kak";
+ #else
+ # error "finding executable path is not implemented on this platform"
+ #endif
+diff --git a/src/input_handler.cc b/src/input_handler.cc
+index 7eab7101..cccd930d 100644
+--- a/src/input_handler.cc
++++ b/src/input_handler.cc
+@@ -1780,6 +1780,11 @@ void InputHandler::stop_recording()
+     m_recording_level = -1;
+ }
+ 
++StringView InputHandler::mode_name() const
++{
++    return current_mode().name();
++}
++
+ ModeInfo InputHandler::mode_info() const
+ {
+     return current_mode().mode_info();
+diff --git a/src/input_handler.hh b/src/input_handler.hh
+index d8d917bb..a4713a75 100644
+--- a/src/input_handler.hh
++++ b/src/input_handler.hh
+@@ -108,6 +108,7 @@ public:
+     const Context& context() const { return m_context; }
+ 
+     ModeInfo mode_info() const;
++    StringView mode_name() const;
+ 
+     // Force an input handler into normal mode temporarily
+     struct ScopedForceNormal
+diff --git a/src/json_ui.cc b/src/json_ui.cc
+index 736ce0ef..a6e5d384 100644
+--- a/src/json_ui.cc
++++ b/src/json_ui.cc
+@@ -10,6 +10,15 @@
+ #include "string_utils.hh"
+ #include "format.hh"
+ 
++#ifdef __EMSCRIPTEN__
++#include <emscripten.h>
++
++// Hand each JSON-RPC message to the JS host instead of writing to stdout.
++EM_JS(void, kak_js_emit, (const char* data, int len), {
++    Module.onKakouneMessage?.(UTF8ToString(data, len));
++});
++#endif
++
+ #include <cstdio>
+ #include <utility>
+ 
+@@ -140,15 +149,32 @@ void rpc_call(StringView method, Args&&... args)
+     auto q = format(R"(\{ "jsonrpc": "2.0", "method": "{}", "params": [{}] }{})",
+                     method, concat(std::forward<Args>(args)...), "\n");
+ 
++#ifdef __EMSCRIPTEN__
++    kak_js_emit(q.data(), (int)q.length());
++#else
+     write(1, q);
++#endif
+ }
+ 
++#ifdef __EMSCRIPTEN__
++static JsonUI* wasm_json_ui = nullptr;
++#endif
++
+ JsonUI::JsonUI()
++#ifdef __EMSCRIPTEN__
++    : m_stdin_watcher{-1, FdEvents::Read, EventMode::Urgent,
++                      [this](FDWatcher&, FdEvents, EventMode mode) {
++        parse_requests(mode);
++      }}, m_dimensions{24, 80}
++{
++    wasm_json_ui = this;
++#else
+     : m_stdin_watcher{0, FdEvents::Read, EventMode::Urgent,
+                       [this](FDWatcher&, FdEvents, EventMode mode) {
+         parse_requests(mode);
+       }}, m_dimensions{24, 80}
+ {
++#endif
+     set_signal_handler(SIGINT, SIG_DFL);
+ }
+ 
+@@ -334,7 +360,12 @@ void JsonUI::parse_requests(EventMode mode)
+ {
+     constexpr size_t bufsize = 1024;
+     char buf[bufsize];
++#ifdef __EMSCRIPTEN__
++    (void)buf;
++    while (false)
++#else
+     while (fd_readable(0))
++#endif
+     {
+         ssize_t size = ::read(0, buf, bufsize);
+         if (size == -1 or size == 0)
+@@ -373,4 +404,22 @@ void JsonUI::parse_requests(EventMode mode)
+     }
+ }
+ 
++#ifdef __EMSCRIPTEN__
++void JsonUI::push_requests(StringView requests)
++{
++    m_requests += requests;
++    parse_requests(EventMode::Normal);
++}
++#endif
++
++}
++
++#ifdef __EMSCRIPTEN__
++// Called from JS with one or more newline separated JSON-RPC requests,
++// e.g. {"jsonrpc":"2.0","method":"keys","params":["<esc>"]}
++extern "C" EMSCRIPTEN_KEEPALIVE void kak_send(const char* requests)
++{
++    if (Kakoune::wasm_json_ui)
++        Kakoune::wasm_json_ui->push_requests(requests);
+ }
++#endif
+diff --git a/src/json_ui.hh b/src/json_ui.hh
+index 709fbf66..8ff922a1 100644
+--- a/src/json_ui.hh
++++ b/src/json_ui.hh
+@@ -19,7 +19,12 @@ public:
+     JsonUI(const JsonUI&) = delete;
+     JsonUI& operator=(const JsonUI&) = delete;
+ 
++#ifdef __EMSCRIPTEN__
++    bool is_ok() const override { return true; }
++    void push_requests(StringView requests);
++#else
+     bool is_ok() const override { return m_stdin_watcher.fd() != -1; }
++#endif
+ 
+     void draw(const DisplayBuffer& display_buffer,
+               DisplayCoord cursor_pos,
+diff --git a/src/main.cc b/src/main.cc
+index 0833d559..4c41c9b4 100644
+--- a/src/main.cc
++++ b/src/main.cc
+@@ -684,6 +684,32 @@ enum class ServerFlags
+ };
+ constexpr bool with_bit_ops(Meta::Type<ServerFlags>) { return true; }
+ 
++#ifdef __EMSCRIPTEN__
++// In the browser run_server must return to the JS event loop, so every
++// singleton that normally lives on run_server's stack lives here instead,
++// and the body of the main loop is exposed as kak_tick().
++extern "C" void kak_wasm_bridge_flush(); // wasm_bridge.cc
++
++struct WasmServer
++{
++    WasmServer(String session, bool daemon) : server{std::move(session), daemon} {}
++
++    EventManager        event_manager;
++    Server              server;
++    StringRegistry      string_registry;
++    GlobalScope         global_scope;
++    ShellManager        shell_manager{builtin_env_vars};
++    CommandManager      command_manager;
++    RegisterManager     register_manager;
++    HighlighterRegistry highlighter_registry;
++    SharedHighlighters  defined_highlighters;
++    ClientManager       client_manager;
++    BufferManager       buffer_manager;
++};
++static WasmServer* wasm_server = nullptr;
++static int wasm_exit_status = -1;
++#endif
++
+ int run_server(StringView session, StringView server_init,
+                StringView client_init, StringView init_buffer, Optional<BufferCoord> init_coord,
+                ServerFlags flags, UIType ui_type, DebugFlags debug_flags,
+@@ -698,6 +724,15 @@ int run_server(StringView session, StringView server_init,
+         return -1;
+     }
+ 
++#ifdef __EMSCRIPTEN__
++    wasm_server = new WasmServer{session.empty() ? String{"browser"} : session.str(), (bool)(flags & ServerFlags::Daemon)};
++    auto& event_manager = wasm_server->event_manager;
++    auto& buffer_manager = wasm_server->buffer_manager;
++    auto& server = wasm_server->server;
++    auto& global_scope = wasm_server->global_scope;
++    auto& command_manager = wasm_server->command_manager;
++    auto& client_manager = wasm_server->client_manager;
++#else
+     EventManager        event_manager;
+     Server              server{session.empty() ? to_string(getpid()) : session.str(),
+                                (bool)(flags & ServerFlags::Daemon)};
+@@ -711,6 +746,7 @@ int run_server(StringView session, StringView server_init,
+     SharedHighlighters  defined_highlighters;
+     ClientManager       client_manager;
+     BufferManager       buffer_manager;
++#endif
+ 
+     register_options();
+     register_registers();
+@@ -795,7 +831,11 @@ int run_server(StringView session, StringView server_init,
+          write_to_debug_buffer(format("error while opening command line files: {}", error.what()));
+     }
+ 
++#ifdef __EMSCRIPTEN__
++    static int exit_status = 0;
++#else
+     int exit_status = 0;
++#endif
+     try
+     {
+         if (ui_type == UIType::Terminal and not isatty(0))
+@@ -824,6 +864,12 @@ int run_server(StringView session, StringView server_init,
+                 show_startup_info(local_client, global_scope.options()["startup_info_version"].get<int>());
+         }
+ 
++#ifdef __EMSCRIPTEN__
++        (void)terminate;
++        client_manager.redraw_clients();
++        return 0; // the JS host now drives the loop through kak_tick()
++#endif
++
+         while (not terminate and
+                (not client_manager.empty() or server.negotiating() or server.is_daemon()))
+         {
+@@ -894,6 +940,56 @@ int run_server(StringView session, StringView server_init,
+     return exit_status;
+ }
+ 
++#ifdef __EMSCRIPTEN__
++// One iteration of run_server's main loop. Returns the number of
++// milliseconds until the next timer fires, -1 if no timer is pending,
++// or -2 once the editor has quit (exit status via kak_exit_status()).
++int wasm_tick()
++{
++    if (not wasm_server or wasm_exit_status != -1)
++        return -2;
++    auto& s = *wasm_server;
++    try
++    {
++        try
++        {
++            s.client_manager.process_pending_inputs();
++            while (s.event_manager.handle_next_events(EventMode::Normal, nullptr, std::chrono::nanoseconds{}))
++            {
++                if (s.client_manager.process_pending_inputs())
++                    break;
++            }
++        }
++        catch (const cancel&) {}
++
++        s.client_manager.process_pending_inputs();
++        s.client_manager.clear_client_trash();
++        s.client_manager.clear_window_trash();
++        s.buffer_manager.clear_buffer_trash();
++        s.global_scope.option_registry().clear_option_trash();
++
++        if (s.client_manager.empty() and not s.server.is_daemon())
++        {
++            wasm_exit_status = 0;
++            return -2;
++        }
++        s.client_manager.redraw_clients();
++        kak_wasm_bridge_flush();
++    }
++    catch (const kill_session& kill)
++    {
++        wasm_exit_status = kill.exit_status;
++        return -2;
++    }
++
++    auto next = s.event_manager.next_timer_date();
++    if (next == TimePoint::max())
++        return -1;
++    auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(next - Clock::now()).count();
++    return (int)std::max<decltype(ms)>(ms, 0);
++}
++#endif
++
+ int run_filter(StringView keystr, ConstArrayView<StringView> files, bool quiet, StringView suffix_backup)
+ {
+     StringRegistry  string_registry;
+@@ -1246,3 +1342,9 @@ asm(".pushsection \".debug_gdb_scripts\", \"MS\"," PROGBITS ",1" R"(
+ .popsection
+ )");
+ #endif
++
++#ifdef __EMSCRIPTEN__
++#include <emscripten.h>
++extern "C" EMSCRIPTEN_KEEPALIVE int kak_tick() { return Kakoune::wasm_tick(); }
++extern "C" EMSCRIPTEN_KEEPALIVE int kak_exit_status() { return Kakoune::wasm_exit_status; }
++#endif
+diff --git a/src/remote.cc b/src/remote.cc
+index 7c71cf80..b87267f5 100644
+--- a/src/remote.cc
++++ b/src/remote.cc
+@@ -855,6 +855,9 @@ private:
+ Server::Server(String session_name, bool is_daemon)
+     : m_session{std::move(session_name)}, m_is_daemon{is_daemon}
+ {
++#ifdef __EMSCRIPTEN__
++    return; // no session socket in the browser
++#endif
+     int listen_sock = socket(AF_UNIX, SOCK_STREAM, 0);
+     fcntl(listen_sock, F_SETFD, FD_CLOEXEC);
+     sockaddr_un addr = session_addr(m_session);
+@@ -909,7 +912,8 @@ void Server::close_session(bool do_unlink)
+         String socket_file = session_path(m_session, true);
+         unlink(socket_file.c_str());
+     }
+-    m_listener->close_fd();
++    if (m_listener)
++        m_listener->close_fd();
+     m_listener.reset();
+ }
+ 
+diff --git a/src/shell_manager.cc b/src/shell_manager.cc
+index 565f92c9..3bd8acc2 100644
+--- a/src/shell_manager.cc
++++ b/src/shell_manager.cc
+@@ -46,6 +46,10 @@ ShellManager::ShellManager(ConstArrayView<EnvVarDesc> builtin_env_vars)
+         return S_ISREG(st.st_mode) and executable;
+     };
+ 
++#ifdef __EMSCRIPTEN__
++    m_shell = "/bin/sh"; // never executed, see eval()
++    return;
++#endif
+     if (const char* shell = getenv("KAKOUNE_POSIX_SHELL"))
+     {
+         if (not is_executable(shell))
+@@ -297,6 +301,11 @@ std::pair<String, int> ShellManager::eval(
+     });
+ 
+     auto spawn_time = profile ? Clock::now() : Clock::time_point{};
++#ifdef __EMSCRIPTEN__
++    // There is no fork/exec in WebAssembly: %sh{}, $, | and friends fail
++    // like a missing command would, so that try/catch in scripts works.
++    throw runtime_error{"shell commands are not available in the browser build"};
++#endif
+     auto shell = spawn_shell(m_shell.c_str(), cmdline, shell_context.params, kak_env, true);
+     auto wait_time = Clock::now();
+ 
+@@ -375,6 +384,9 @@ Shell ShellManager::spawn(StringView cmdline, const Context& context,
+         return join(get_val(name, context) | transform(quoter(quoting)), ' ', false);
+     });
+ 
++#ifdef __EMSCRIPTEN__
++    throw runtime_error{"shell commands are not available in the browser build"};
++#endif
+     return spawn_shell(m_shell.c_str(), cmdline, shell_context.params, kak_env, open_stdin);
+ }
+ 
+diff --git a/src/wasm_bridge.cc b/src/wasm_bridge.cc
+new file mode 100644
+index 00000000..3560cf73
+--- /dev/null
++++ b/src/wasm_bridge.cc
+@@ -0,0 +1,391 @@
++// Embedding API for the WebAssembly build: lets a host editor (CodeMirror)
++// own the text view while Kakoune owns the editing semantics.
++//
++// Each host editor opens a *session*: a scratch buffer plus a client whose
++// UserInterface (BridgeUI) forwards status line, menus and info boxes to JS,
++// but never draws the buffer itself. After every main loop iteration,
++// kak_wasm_bridge_flush() reports to each session what changed since last time:
++//
++//   { "changes": [[old_line, removed_line_count, "new lines text"], ...],
++//     "selections": { "main": 0, "ranges": [[anchor_line, anchor_col, cursor_line, cursor_col], ...] },
++//     "mode": "normal" }
++//
++// Columns crossing the boundary are in UTF-16 code units (JS string offsets),
++// lines are 0-based. Kakoune selections are inclusive on both ends.
++
++#ifdef __EMSCRIPTEN__
++
++#include "buffer.hh"
++#include "buffer_manager.hh"
++#include "buffer_utils.hh"
++#include "client.hh"
++#include "client_manager.hh"
++#include "command_manager.hh"
++#include "context.hh"
++#include "display_buffer.hh"
++#include "exception.hh"
++#include "face_registry.hh"
++#include "input_handler.hh"
++#include "json.hh"
++#include "keys.hh"
++#include "line_modification.hh"
++#include "selection.hh"
++#include "string_utils.hh"
++#include "user_interface.hh"
++#include "utf8.hh"
++
++#include <emscripten.h>
++
++EM_JS(void, kak_js_bridge_event, (int session, const char* data, int len), {
++    Module.onKakouneBridgeEvent?.(session, UTF8ToString(data, len));
++});
++
++namespace Kakoune
++{
++
++// Defined in json_ui.cc
++String to_json(Face face);
++String to_json(const DisplayAtom& atom);
++String to_json(const DisplayLine& line);
++String to_json(DisplayCoord coord);
++String to_json(ColumnCount column);
++String to_json(MenuStyle style);
++String to_json(InfoStyle style);
++String to_json(StatusStyle style);
++
++namespace
++{
++
++template<typename... Args>
++String rpc(StringView method, Args&&... args)
++{
++    String params;
++    ((params += (params.empty() ? "" : ", ") + to_json(std::forward<Args>(args))), ...);
++    return format(R"(\{ "ui": \{ "method": "{}", "params": [{}] } })", method, params);
++}
++
++void emit(int session, StringView json)
++{
++    kak_js_bridge_event(session, json.begin(), (int)(size_t)json.length());
++}
++
++class BridgeUI : public UserInterface
++{
++public:
++    BridgeUI(int session, DisplayCoord dimensions) : m_session{session}, m_dimensions{dimensions} {}
++
++    bool is_ok() const override { return true; }
++
++    // The host editor renders the buffer.
++    void draw(const DisplayBuffer&, DisplayCoord, const Face&, const Face&, ColumnCount) override {}
++
++    void draw_status(const DisplayLine& prompt, const DisplayLine& content, const ColumnCount cursor_pos,
++                     const DisplayLine& mode_line, const Face& default_face, StatusStyle style) override
++    { emit(m_session, rpc("draw_status", prompt, content, cursor_pos, mode_line, default_face, style)); }
++
++    void menu_show(ConstArrayView<DisplayLine> items, DisplayCoord anchor, Face fg, Face bg, MenuStyle style) override
++    { emit(m_session, rpc("menu_show", items, anchor, fg, bg, style)); }
++    void menu_select(int selected) override { emit(m_session, rpc("menu_select", selected)); }
++    void menu_hide() override { emit(m_session, rpc("menu_hide")); }
++
++    void info_show(const DisplayLine& title, const DisplayLineList& content, DisplayCoord anchor, Face face, InfoStyle style) override
++    { emit(m_session, rpc("info_show", title, content, anchor, face, style)); }
++    void info_hide() override { emit(m_session, rpc("info_hide")); }
++
++    void refresh(bool) override {}
++
++    DisplayCoord dimensions() override { return m_dimensions; }
++    void set_on_key(OnKeyCallback callback) override { m_on_key = std::move(callback); }
++    void set_on_paste(OnPasteCallback callback) override { m_on_paste = std::move(callback); }
++    void set_ui_options(const Options& options) override { emit(m_session, rpc("set_ui_options", options)); }
++
++    void key(Key k) { if (m_on_key) m_on_key(k); }
++    void paste(StringView text) { if (m_on_paste) m_on_paste(text); }
++    void resize(DisplayCoord dimensions)
++    {
++        m_dimensions = dimensions;
++        key(Kakoune::resize(dimensions));
++    }
++
++private:
++    int m_session;
++    DisplayCoord m_dimensions;
++    OnKeyCallback m_on_key;
++    OnPasteCallback m_on_paste;
++};
++
++struct Session
++{
++    int id;
++    Client* client = nullptr;
++    BridgeUI* ui = nullptr;
++    SafePtr<Buffer> buffer;
++    size_t synced_timestamp = 0;
++    String last_selections;
++    String last_mode;
++};
++
++Vector<UniquePtr<Session>> sessions;
++int next_session_id = 1;
++
++Session* get_session(int id)
++{
++    for (auto& s : sessions)
++        if (s->id == id)
++            return s.get();
++    return nullptr;
++}
++
++int utf16_column(const Buffer& buffer, BufferCoord coord)
++{
++    StringView line = buffer[coord.line];
++    int units = 0;
++    for (auto it = line.begin(), end = line.begin() + (int)coord.column; it < end;)
++        units += utf8::read_codepoint(it, end) >= 0x10000 ? 2 : 1;
++    return units;
++}
++
++BufferCoord from_utf16(const Buffer& buffer, int line, int units)
++{
++    line = std::clamp(line, 0, (int)buffer.line_count() - 1);
++    StringView content = buffer[line];
++    auto it = content.begin(), end = content.end();
++    while (units > 0 and it < end)
++        units -= utf8::read_codepoint(it, end) >= 0x10000 ? 2 : 1;
++    return {line, (int)(it - content.begin())};
++}
++
++String changes_json(Session& s)
++{
++    Buffer& buffer = *s.buffer;
++    String res = "[";
++    bool first = true;
++    for (auto& mod : compute_line_modifications(buffer, s.synced_timestamp))
++    {
++        String text;
++        for (auto line = mod.new_line; line < mod.new_line + mod.num_added; ++line)
++            text += buffer[line];
++        res += format("{}[{}, {}, {}]", first ? "" : ", ", (int)mod.old_line, (int)mod.num_removed, to_json(text));
++        first = false;
++    }
++    return res + "]";
++}
++
++String selections_json(Session& s, const SelectionList& sels)
++{
++    const Buffer& buffer = *s.buffer;
++    String ranges;
++    for (auto& sel : sels)
++        ranges += format("{}[{}, {}, {}, {}]", ranges.empty() ? "" : ", ",
++                         (int)sel.anchor().line, utf16_column(buffer, sel.anchor()),
++                         (int)sel.cursor().line, utf16_column(buffer, sel.cursor()));
++    return format(R"(\{ "main": {}, "ranges": [{}] })", sels.main_index(), ranges);
++}
++
++void close_session(Session& s)
++{
++    if (s.client)
++    {
++        Client* client = s.client;
++        s.client = nullptr;
++        s.ui = nullptr;
++        ClientManager::instance().remove_client(*client, false, 0);
++    }
++    if (s.buffer)
++    {
++        Buffer& buffer = *s.buffer;
++        s.buffer.reset();
++        ClientManager::instance().ensure_no_client_uses_buffer(buffer);
++        BufferManager::instance().delete_buffer(buffer);
++    }
++}
++
++}
++
++}
++
++using namespace Kakoune;
++
++extern "C"
++{
++
++// Called by kak_tick() after each main loop iteration.
++void kak_wasm_bridge_flush()
++{
++    for (auto& sp : sessions)
++    {
++        Session& s = *sp;
++        if (not s.client or not s.buffer)
++            continue;
++
++        String event;
++        const bool changed = s.buffer->timestamp() != s.synced_timestamp;
++        if (changed)
++        {
++            event += format(R"("changes": {})", changes_json(s));
++            s.synced_timestamp = s.buffer->timestamp();
++        }
++
++        Context& context = s.client->context();
++        // The client may have been switched to another buffer (:e, ga...).
++        if (&context.buffer() == s.buffer.get())
++        {
++            // Always resend selections with changes: the host cannot map its
++            // own selections through line level replacements reliably.
++            String sels = selections_json(s, context.selections());
++            if (changed or sels != s.last_selections)
++            {
++                event += format(R"({}"selections": {})", event.empty() ? "" : ", ", sels);
++                s.last_selections = std::move(sels);
++            }
++        }
++
++        String mode = context.input_handler().mode_name().str();
++        if (mode != s.last_mode)
++        {
++            event += format(R"({}"mode": {})", event.empty() ? "" : ", ", to_json(mode));
++            s.last_mode = std::move(mode);
++        }
++
++        if (not event.empty())
++            emit(s.id, "{" + event + "}");
++    }
++}
++
++// `content` must end with '\n' (Kakoune buffers always do). Returns the session id.
++EMSCRIPTEN_KEEPALIVE int kak_bridge_open(const char* name, const char* content, int rows, int cols)
++{
++    try
++    {
++        auto session = make_unique_ptr<Session>();
++        session->id = next_session_id++;
++
++        String buffer_name = name and *name ? String{name} : format("*codemirror-{}*", session->id);
++        if (BufferManager::instance().get_buffer_ifp(buffer_name))
++            buffer_name = format("{}<{}>", buffer_name, session->id);
++        Buffer* buffer = create_buffer_from_string(buffer_name, Buffer::Flags::None, content);
++        session->buffer = buffer;
++        session->synced_timestamp = buffer->timestamp();
++
++        auto ui = make_unique_ptr<BridgeUI>(session->id, DisplayCoord{rows, cols});
++        session->ui = ui.get();
++        const int id = session->id;
++        session->client = ClientManager::instance().create_client(
++            std::move(ui), id, format("cm{}", id), {}, {}, buffer->name(), {},
++            [id](int status) {
++                if (auto* s = get_session(id); s and s->client)
++                {
++                    s->client = nullptr;
++                    s->ui = nullptr;
++                    emit(id, format(R"(\{ "exit": {} })", status));
++                }
++            });
++        if (not session->client)
++            return -1;
++        sessions.push_back(std::move(session));
++        return id;
++    }
++    catch (runtime_error& error)
++    {
++        write_to_debug_buffer(format("kak_bridge_open: {}", error.what()));
++        return -1;
++    }
++}
++
++EMSCRIPTEN_KEEPALIVE void kak_bridge_close(int id)
++{
++    auto it = find_if(sessions, [id](auto& s) { return s->id == id; });
++    if (it == sessions.end())
++        return;
++    close_session(**it);
++    sessions.erase(it);
++}
++
++// Keys in Kakoune notation, e.g. "x<a-s>i<lt>".
++EMSCRIPTEN_KEEPALIVE void kak_bridge_keys(int id, const char* keys)
++{
++    if (auto* s = get_session(id); s and s->ui)
++        for (Key key : parse_keys(keys))
++            s->ui->key(key);
++}
++
++EMSCRIPTEN_KEEPALIVE void kak_bridge_paste(int id, const char* text)
++{
++    if (auto* s = get_session(id); s and s->ui)
++        s->ui->paste(text);
++}
++
++EMSCRIPTEN_KEEPALIVE void kak_bridge_resize(int id, int rows, int cols)
++{
++    if (auto* s = get_session(id); s and s->ui)
++        s->ui->resize({rows, cols});
++}
++
++// Apply an edit made by the host editor. Coordinates are 0-based line and
++// UTF-16 column, the end is exclusive.
++EMSCRIPTEN_KEEPALIVE void kak_bridge_replace(int id, int begin_line, int begin_col, int end_line, int end_col, const char* text)
++{
++    auto* s = get_session(id);
++    if (not s or not s->buffer)
++        return;
++    Buffer& buffer = *s->buffer;
++    try
++    {
++        const bool in_sync = buffer.timestamp() == s->synced_timestamp;
++        buffer.replace(from_utf16(buffer, begin_line, begin_col), from_utf16(buffer, end_line, end_col), text);
++        buffer.commit_undo_group();
++        if (in_sync) // The host already has this change, do not send it back.
++            s->synced_timestamp = buffer.timestamp();
++    }
++    catch (runtime_error& error)
++    {
++        write_to_debug_buffer(format("kak_bridge_replace: {}", error.what()));
++    }
++}
++
++// Set selections from the host. `ranges` holds 4 ints per selection:
++// anchor line, anchor col, cursor line, cursor col (UTF-16, inclusive).
++EMSCRIPTEN_KEEPALIVE void kak_bridge_select(int id, const int* ranges, int count, int main)
++{
++    auto* s = get_session(id);
++    if (not s or not s->client or not s->buffer or count <= 0)
++        return;
++    Context& context = s->client->context();
++    if (&context.buffer() != s->buffer.get())
++        return;
++    Buffer& buffer = *s->buffer;
++    Vector<Selection> sels;
++    for (int i = 0; i < count; ++i)
++    {
++        const int* r = ranges + 4 * i;
++        sels.emplace_back(from_utf16(buffer, r[0], r[1]), from_utf16(buffer, r[2], r[3]));
++    }
++    SelectionList list{buffer, std::move(sels)};
++    list.set_main_index(std::clamp(main, 0, count - 1));
++    list.sort_and_merge_overlapping();
++    context.selections_write_only() = std::move(list);
++    // Echo the result: Kakoune's (inclusive, merged) selections may differ
++    // from what the host has, even when the coordinates did not change.
++    s->last_selections.clear();
++}
++
++// Run a Kakoune command in the context of a session's client.
++EMSCRIPTEN_KEEPALIVE void kak_bridge_exec(int id, const char* command)
++{
++    auto* s = get_session(id);
++    if (not s or not s->client)
++        return;
++    Context& context = s->client->context();
++    try
++    {
++        CommandManager::instance().execute(command, context);
++    }
++    catch (runtime_error& error)
++    {
++        context.print_status({error.what().str(), context.faces()["Error"]});
++    }
++}
++
++}
++
++#endif

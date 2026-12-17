@@ -49,6 +49,39 @@ const view = new EditorView({
 
 ---
 
+## Real Kakoune (WebAssembly)
+
+`codemirror-kakoune/wasm` runs upstream Kakoune itself, compiled to WebAssembly
+by [`kakoune-wasm`](../kakoune-wasm), instead of the JavaScript reimplementation.
+Every key goes to Kakoune; CodeMirror renders the document, Kakoune's selections
+and its status line, prompts, menus and info boxes.
+
+```bash
+npm install codemirror-kakoune kakoune-wasm   # kakoune-wasm is an optional peer
+```
+
+```ts
+import { EditorView } from "@codemirror/view";
+import { KakouneEngine, kakouneWasm } from "codemirror-kakoune/wasm";
+
+const engine = await KakouneEngine.load();   // ~780 kB gzipped, shared by all editors
+new EditorView({
+  doc: "Hello, Kakoune!",
+  extensions: [kakouneWasm({ engine })],
+  parent: document.querySelector("#editor")!,
+});
+```
+
+- Kakoune's undo, registers, macros, `:` commands, regex selections and mappings all work.
+  Editors on one engine share registers (yank in one, paste in another).
+- Edits made through CodeMirror (IME, drag and drop, other extensions, `view.dispatch`)
+  are forwarded to Kakoune, so the two stay in sync.
+- `kakouneSession(view)?.exec("set-option global indentwidth 2")` runs Kakoune commands;
+  `KakouneEngine.load({ config, kakrc })` configures the server.
+- No shell exists in WebAssembly: `%sh{}`, `|`, `!` and `$` fail with an error.
+- Kakoune's insert-mode completion is limited to prompts by default (`autocomplete prompt`),
+  so it does not compete with CodeMirror's.
+
 ## Features
 
 - **Selection-First Motions**: `h`, `j`, `k`, `l`, `w`, `b`, `e`, `W`, `B`, `E`, `0`, `$`, `gh`, `gl`, `gk`, `gj`, `gg`, `G`.

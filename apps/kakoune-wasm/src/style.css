@@ -1,0 +1,102 @@
+:root {
+  color-scheme: dark;
+  --bg: #151718;
+  --fg: #c5c8c6;
+  --font: "JetBrains Mono", "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace;
+}
+
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+
+html, body {
+  margin: 0;
+  height: 100%;
+  background: var(--bg);
+  color: var(--fg);
+  font: 14px/1.4 system-ui, sans-serif;
+}
+
+.shell {
+  display: flex;
+  flex-direction: column;
+  height: 100dvh;
+}
+
+.bar {
+  display: flex;
+  gap: 12px;
+  align-items: baseline;
+  padding: 6px 12px;
+  border-bottom: 1px solid #2a2d2e;
+}
+.brand { font-family: var(--font); font-weight: 600; }
+.hint { opacity: 0.6; font-size: 12px; }
+
+.kak-host {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  cursor: text;
+}
+
+.kak-loading {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-content: center;
+  gap: 8px;
+  font-family: var(--font);
+  background: var(--bg);
+  z-index: 10;
+}
+
+.kak-screen {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  font-family: var(--font);
+  font-size: 16px;
+  line-height: 1.25;
+  font-variant-ligatures: none;
+  white-space: pre;
+}
+.kak-screen.status-top { flex-direction: column-reverse; }
+.kak-buffer { flex: 1; overflow: hidden; }
+.kak-status { overflow: hidden; }
+.kak-line { min-height: 1.25em; overflow: hidden; }
+
+.kak-menu, .kak-info {
+  position: absolute;
+  z-index: 2;
+  max-width: 100%;
+  overflow: hidden;
+}
+.kak-menu:not(.inline) { display: grid; }
+.kak-menu .kak-line { overflow: hidden; text-overflow: clip; }
+
+.kak-info {
+  padding: 0 1ch;
+  border: 1px solid currentColor;
+  max-height: calc(100% - 2.5em);
+}
+.kak-info-title {
+  margin: 0 auto;
+  width: fit-content;
+  padding: 0 1ch;
+  font-weight: bold;
+}
+
+.kak-input {
+  position: absolute;
+  opacity: 0;
+  width: 1px;
+  height: 1px;
+  left: 0;
+  top: 0;
+  padding: 0;
+  border: 0;
+  resize: none;
+  pointer-events: none;
+}
