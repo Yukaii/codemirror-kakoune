@@ -33,6 +33,12 @@ jobs:
       - name: Typecheck
         run: pnpm typecheck
 
+      - name: Set up Emscripten (Kakoune WebAssembly build)
+        uses: mymindstorm/setup-emsdk@v16
+        with:
+          version: 7.0.1
+          actions-cache-folder: emsdk-cache
+
       - name: Build
         run: pnpm build
 
