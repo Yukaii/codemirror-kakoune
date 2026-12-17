@@ -76,3 +76,10 @@ What the patch changes:
 Edit the sources in `.kakoune/` directly, then save them with `scripts/update-patch.sh`
 (it stages new files too). The build refuses to run over unsaved edits in `.kakoune/`.
 To update Kakoune, change `KAK_REV`, fix up the hunks that no longer apply, and save.
+
+## License
+
+The build scripts, patch and TypeScript in this package are MIT licensed (see `LICENSE`).
+The WebAssembly binary is compiled from [Kakoune](https://github.com/mawww/kakoune),
+which its authors released into the public domain under the
+[Unlicense](https://github.com/mawww/kakoune/blob/master/UNLICENSE).
