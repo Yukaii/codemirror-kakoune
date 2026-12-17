@@ -33,7 +33,7 @@
     "wasm": "[ -f src/wasm/kak.wasm ] || ./scripts/build-wasm.sh",
     "build": "tsc -p tsconfig.build.json && node scripts/copy-wasm.mjs",
     "prepublishOnly": "pnpm wasm && pnpm build && node scripts/copy-wasm.mjs --require",
-    "test": "pnpm wasm && pnpm build && node --test test/",
+    "test": "pnpm wasm && pnpm build && node --test \"test/*.test.mjs\"",
     "typecheck": "tsc -p tsconfig.json"
   },
   "devDependencies": {
