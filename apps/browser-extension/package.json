@@ -1,6 +1,6 @@
 {
   "name": "browser-kakoune",
-  "version": "0.4.4",
+  "version": "0.5.0",
   "private": true,
   "description": "browser-kakoune: Kakoune modal editing for textareas, CodeMirror 5, and CodeMirror 6 across the web",
   "type": "module",
