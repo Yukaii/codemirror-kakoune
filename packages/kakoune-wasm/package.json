@@ -1,0 +1,42 @@
+{
+  "name": "kakoune-wasm",
+  "version": "0.5.0",
+  "description": "Upstream Kakoune compiled to WebAssembly, with an embedding API for host editors.",
+  "type": "module",
+  "main": "./dist/index.js",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Yukaii/codemirror-kakoune.git",
+    "directory": "packages/kakoune-wasm"
+  },
+  "keywords": [
+    "kakoune",
+    "wasm",
+    "modal-editing",
+    "editor-engine"
+  ],
+  "scripts": {
+    "build:wasm": "./scripts/build-wasm.sh",
+    "wasm": "[ -f src/wasm/kak.wasm ] || ./scripts/build-wasm.sh",
+    "build": "tsc -p tsconfig.build.json && node scripts/copy-wasm.mjs",
+    "prepublishOnly": "pnpm wasm && pnpm build && node scripts/copy-wasm.mjs --require",
+    "test": "pnpm wasm && pnpm build && node --test test/",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "devDependencies": {
+    "typescript": "^6.0.3"
+  }
+}
