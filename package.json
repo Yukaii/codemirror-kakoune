@@ -29,8 +29,8 @@
     "dev:kakoune": "pnpm --filter kakoune-wasm wasm && pnpm --filter kakoune-wasm-app dev"
   },
   "devDependencies": {
-    "eslint": "^9.20.0",
-    "eslint-plugin-obsidianmd": "^0.4.1",
+    "eslint": "^9.39.5",
+    "eslint-plugin-obsidianmd": "^0.6.0",
     "typescript": "^6.0.3"
   }
 }

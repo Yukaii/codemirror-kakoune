@@ -8,12 +8,12 @@
     "typecheck": "tsc -p tsconfig.json"
   },
   "dependencies": {
-    "codemirror": "^5.65.20",
+    "codemirror": "^5.65.21",
     "codemirror-kakoune-cm5": "workspace:*"
   },
   "devDependencies": {
-    "@types/codemirror": "^5.60.16",
+    "@types/codemirror": "^5.60.18",
     "typescript": "^6.0.3",
-    "vite": "^8.0.14"
+    "vite": "^8.4.4"
   }
 }
