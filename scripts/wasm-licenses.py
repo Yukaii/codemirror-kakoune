@@ -30,14 +30,25 @@ def fetch(item):
     path = CACHE / name
     if path.exists() and digest(path) == pin["sha256"]:
         return
-    print(f"Fetching {name}", flush=True)
     with tempfile.TemporaryDirectory(dir=CACHE) as tmp:
         download = Path(tmp) / name
-        subprocess.run(["curl", "-fsSL", "--retry", "3", "--max-time", "600",
-                        pin["url"], "-o", download], check=True)
-        if digest(download) != pin["sha256"]:
-            raise ValueError(f"Unexpected SHA-256 for {name}. Review the source pin.")
-        download.replace(path)
+        mirrors = pin.get("mirrors", [])
+        for url in [pin["url"], *mirrors]:
+            print(f"Fetching {name} from {url}", flush=True)
+            try:
+                subprocess.run([
+                    "curl", "-fsSL", "--retry", "1" if mirrors else "3",
+                    "--connect-timeout", "15", "--max-time", "600",
+                    "--speed-limit", "1024", "--speed-time", "30", url, "-o", download,
+                ], check=True)
+            except subprocess.CalledProcessError as error:
+                print(f"Download failed for {url} (curl {error.returncode})", flush=True)
+                continue
+            if digest(download) != pin["sha256"]:
+                raise ValueError(f"Unexpected SHA-256 for {name} from {url}. Review the source pin.")
+            download.replace(path)
+            return
+        raise RuntimeError(f"All download locations failed for {name}")
 
 
 def crate_pins(archive):
