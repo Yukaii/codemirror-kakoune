@@ -170,6 +170,28 @@ pnpm build:extension
 
 ---
 
+## Distributing the WASM demos
+
+Use `pnpm build:playground` or, after `pnpm --filter kakoune-wasm wasm`,
+`pnpm --filter kakoune-wasm-app build`. Deploy the full resulting `dist/`
+including `licenses/`. Both apps link to the notices and a source download
+for the optional Linux VM. The [npm package notices](./packages/kakoune-wasm/THIRD-PARTY-NOTICES.md)
+cover the editor and its runtime.
+
+Production builds use Python 3.11+ and curl to fetch about 217 MiB once.
+The files are cached under `node_modules/.cache/wasm-sources` and verified
+with SHA-256 on each build. Only users who request the source archive
+download it. Local dev servers link to upstream source and skip the mirror.
+
+When updating unkernel, review its release workflow, third-party notices,
+kernel base, guest APK and renderer pins. Update both apps and
+[`scripts/unkernel-sources.json`](./scripts/unkernel-sources.json) together.
+Match the Alpine aports revision to the static APK's `.PKGINFO` commit.
+Rust dependencies come from the pinned source archive's Cargo.lock.
+Recheck the download instructions in [the license page](./scripts/wasm-licenses.html).
+The site builds verify the VM assets and source archive. Run
+`python3 scripts/wasm-licenses.py --check-package` to verify a real npm tarball.
+
 ## References & Credits
 
 This project builds upon ideas and patterns from:

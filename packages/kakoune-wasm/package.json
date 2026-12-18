@@ -14,7 +14,8 @@
     }
   },
   "files": [
-    "dist"
+    "dist",
+    "THIRD-PARTY-NOTICES.md"
   ],
   "license": "MIT",
   "repository": {
@@ -30,11 +31,11 @@
   ],
   "scripts": {
     "build:wasm": "./scripts/build-wasm.sh",
-    "wasm": "[ -f src/wasm/kak.wasm ] && [ -f src/wasm-shell/kak.wasm ] || ./scripts/build-wasm.sh",
+    "wasm": "node scripts/copy-wasm.mjs --ensure",
     "build": "tsc -p tsconfig.build.json && node scripts/copy-wasm.mjs",
-    "prepublishOnly": "pnpm wasm && pnpm build && node scripts/copy-wasm.mjs --require",
     "test": "pnpm wasm && pnpm build && node --test \"test/*.test.mjs\"",
-    "typecheck": "tsc -p tsconfig.json"
+    "typecheck": "tsc -p tsconfig.json",
+    "prepack": "pnpm wasm && pnpm build"
   },
   "devDependencies": {
     "typescript": "^6.0.3"

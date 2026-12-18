@@ -16,6 +16,7 @@ export default defineConfig({
   },
   // The engine awaits the wasm module at top level.
   build: {
+    license: { fileName: "licenses/bundled.md" },
     target: "es2022",
     outDir: "dist",
     emptyOutDir: true,

@@ -62,6 +62,12 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Cache source downloads for the WASM demos
+        uses: actions/cache@v4
+        with:
+          path: node_modules/.cache/wasm-sources
+          key: wasm-sources-${{ hashFiles('scripts/unkernel-sources.json') }}
+
       - name: Set up Emscripten (Kakoune WebAssembly build)
         uses: mymindstorm/setup-emsdk@v16
         with:
@@ -76,6 +82,9 @@ jobs:
 
       - name: Build
         run: pnpm run build
+
+      - name: Verify WASM package licenses
+        run: python3 scripts/wasm-licenses.py --check-package
 
       - name: Publish to NPM
         # Skips versions already on the registry, so a partly failed release

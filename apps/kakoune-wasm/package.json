@@ -3,8 +3,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "vite",
-    "build": "vite build",
+    "dev": "python3 ../../scripts/wasm-licenses.py --dev && vite",
+    "build": "vite build && python3 ../../scripts/wasm-licenses.py",
     "preview": "vite preview",
     "typecheck": "tsc -p tsconfig.json"
   },

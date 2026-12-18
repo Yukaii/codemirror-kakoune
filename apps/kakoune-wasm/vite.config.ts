@@ -9,5 +9,8 @@ export default defineConfig({
   resolve: {
     alias: { "kakoune-wasm": resolve(root, "../../packages/kakoune-wasm/src/index.ts") },
   },
-  build: { outDir: "dist", emptyOutDir: true, target: "es2022" },
+  build: {
+    license: { fileName: "licenses/bundled.md" },
+    outDir: "dist", emptyOutDir: true, target: "es2022"
+  },
 });

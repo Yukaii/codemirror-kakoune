@@ -151,4 +151,14 @@ To update Kakoune, change `KAK_REV`, fix up the hunks that no longer apply, and 
 The build scripts, patch and TypeScript in this package are MIT licensed (see `LICENSE`).
 The WebAssembly binary is compiled from [Kakoune](https://github.com/mawww/kakoune),
 which its authors released into the public domain under the
-[Unlicense](https://github.com/mawww/kakoune/blob/master/UNLICENSE).
+[Unlicense](https://github.com/mawww/kakoune/blob/45992271e91a4ba7b1b1826953259327c782ff6c/UNLICENSE).
+
+When shipping the JavaScript and WASM files, include [LICENSE](./LICENSE) and
+[THIRD-PARTY-NOTICES.md](./THIRD-PARTY-NOTICES.md) with them. Both builds
+omit the Raku filetype script while the licensing of its
+[credited source](https://github.com/hankache/raku.nanorc/blob/84627f31b1fe9e31ce9643012605281955740048/raku.nanorc#L5)
+is unresolved. Other filetypes are unchanged.
+
+The JSPI build calls a host-provided shell. The npm package ships neither a
+Linux kernel nor BusyBox. Hosts that distribute a shell such as unkernel
+must also account for its licenses and corresponding source.
