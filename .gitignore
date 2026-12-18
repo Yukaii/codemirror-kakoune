@@ -12,3 +12,7 @@ packages/obsidian-kakoune/main.js
 
 # Emscripten SDK installed by mymindstorm/setup-emsdk in CI
 emsdk-cache/
+
+# Local Vite development notices generated from the installed packages
+/apps/playground/public/licenses/
+/apps/kakoune-wasm/public/licenses/

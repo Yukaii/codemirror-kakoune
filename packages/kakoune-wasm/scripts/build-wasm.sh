@@ -83,6 +83,9 @@ cp -R "$SRC_DIR/colors" "$RUNTIME/colors"
 # Most tools wrap external programs (git, grep, make, ...) or run %sh{} from
 # hooks, so only bundle the ones that are useful without a shell.
 cp -R "$SRC_DIR/rc/filetype" "$RUNTIME/rc/"
+# raku.kak credits GPL-3.0-or-later raku.nanorc. Omit it from both the
+# embedded files and the autoload list until redistribution is clarified.
+rm -f "$RUNTIME/rc/filetype/raku.kak"
 mkdir -p "$RUNTIME/rc/tools"
 for tool in comment menu jump; do cp "$SRC_DIR/rc/tools/$tool.kak" "$RUNTIME/rc/tools/"; done
 find "$RUNTIME/rc" -type f ! -name '*.kak' -delete
@@ -104,7 +107,7 @@ sed "s/@COLORSCHEMES@/$colorschemes/" "$APP_DIR/wasm/kakrc" > "$RUNTIME/kakrc"
 EXPORTS=main,kak_send,kak_tick,kak_exit_status,kak_bridge_open,kak_bridge_close,kak_bridge_keys,kak_bridge_paste,kak_bridge_resize,kak_bridge_replace,kak_bridge_select,kak_bridge_exec
 COMMON_LINK=(
   $LINK_OPT -fwasm-exceptions
-  -sMODULARIZE -sEXPORT_ES6 -sEXPORT_NAME=createKakoune
+  -sMODULARIZE -sEXPORT_ES6 -sEXPORT_NAME=createKakoune -sEMIT_EMSCRIPTEN_LICENSE
   -sINVOKE_RUN=0 -sEXIT_RUNTIME=0 -sALLOW_MEMORY_GROWTH -sSTACK_SIZE=1MB
   -sENVIRONMENT=web,worker,node
   "-sEXPORTED_FUNCTIONS=_malloc,_free,_${EXPORTS//,/,_}"

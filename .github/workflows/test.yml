@@ -33,6 +33,12 @@ jobs:
       - name: Typecheck
         run: pnpm typecheck
 
+      - name: Cache source downloads for the WASM demos
+        uses: actions/cache@v4
+        with:
+          path: node_modules/.cache/wasm-sources
+          key: wasm-sources-${{ hashFiles('scripts/unkernel-sources.json') }}
+
       - name: Set up Emscripten (Kakoune WebAssembly build)
         uses: mymindstorm/setup-emsdk@v16
         with:
@@ -41,6 +47,11 @@ jobs:
 
       - name: Build
         run: pnpm build
+
+      - name: Verify WASM package and standalone site licenses
+        run: |
+          python3 scripts/wasm-licenses.py --check-package
+          pnpm --filter kakoune-wasm-app build
 
       - name: Check JSR
         run: pnpm check:jsr

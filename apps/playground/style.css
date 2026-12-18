@@ -566,6 +566,11 @@ body[data-theme="sepia"] .register-popover {
   letter-spacing: 0.04em;
 }
 
+.wasm-footer {
+  flex-wrap: wrap;
+  gap: 0 0.75em;
+}
+
 .footer a {
   color: var(--muted);
   text-decoration: none;
@@ -650,6 +655,15 @@ body[data-theme="sepia"] .register-popover {
 
   .state,
   .footer {
+    display: none;
+  }
+
+  .wasm-footer {
+    display: flex;
+    padding-top: 4px;
+  }
+
+  .wasm-footer > span {
     display: none;
   }
 

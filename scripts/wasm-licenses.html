@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Licenses and source code · Kakoune WASM</title>
+<style>
+  :root { color-scheme: light dark; font: 1rem/1.6 system-ui, sans-serif }
+  body { max-width: 46rem; margin: 3rem auto; padding: 0 1rem; overflow-wrap: anywhere }
+  h1, h2 { line-height: 1.2 }
+  ul { padding-left: 1.2rem }
+</style>
+<h1>Licenses and source code</h1>
+<p>The editor integration uses the <a href="MIT.txt">MIT license</a>.
+See <a href="THIRD-PARTY-NOTICES.md">Kakoune and runtime notices</a>
+for the Unlicense, Emscripten, musl, LLVM and embedded scripts.</p>
+<h2>Optional shell</h2>
+<p>unkernel @VERSION@ includes an <a href="SDK-MIT.txt">MIT-licensed SDK</a>,
+Linux and BusyBox (GPL-2.0-only), and the virgl and Naga modules (GPL-2.0-or-later).
+These programs come without warranty. You may redistribute them under their
+respective terms. See the <a href="GPL-2.0.txt">GNU GPL version 2</a> and
+<a href="unkernel.md">unkernel third-party notices</a>.</p>
+<h2>Source downloads</h2>
+@LINKS@
+<p>Start with <code>unkernel.tar.gz</code>. It contains the patches, configuration,
+build scripts and release recipe in <code>.github/workflows/release.yml</code>.
+See its README for prerequisites. The release sets <code>KW_RELEASE=1</code>.</p>
+<ul>
+  <li>Linux 7.3.8 and the guest system — <code>kernel/build.sh</code>,
+    <code>kernel/patches/linux</code> and <code>guest/base</code>.</li>
+  <li>BusyBox 1.37.0-r32 — use Alpine 3.24 aarch64 and the recipe, patches
+    and configuration in <code>aports.tar.gz</code> under <code>main/busybox</code>.
+    The archive also contains the recipes for musl, utmps and skalibs.</li>
+  <li>virglrenderer 1.3.0 — <code>gl/wasm/build.sh</code> and
+    <code>gl/patches/virglrenderer</code> with Emscripten 6.0.13.</li>
+  <li>Vulkan translator — <code>vk/build.sh naga</code>. The crate archives
+    correspond to <code>vk/naga/Cargo.lock</code>.</li>
+</ul>
+</html>
