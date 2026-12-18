@@ -296,16 +296,23 @@ const kakouneTheme = EditorView.baseTheme({
     backgroundColor: "transparent",
     boxShadow: "inset 2px 0 0 var(--kak-insert-cursor, currentColor)",
   },
-  ".cm-kakoune-panel": { fontFamily: "monospace", whiteSpace: "pre", position: "relative" },
+  // An explicit line height: with `normal`, generic monospace rows are shorter
+  // than their glyphs, and the status line paints over the last menu row's descenders.
+  ".cm-kakoune-panel": { fontFamily: "monospace", whiteSpace: "pre", position: "relative", lineHeight: "1.4" },
   ".cm-kakoune-status": { display: "flex", justifyContent: "space-between", gap: "1ch", padding: "0 0.5ch", overflow: "hidden" },
   ".cm-kakoune-status-left, .cm-kakoune-status-right": { overflow: "hidden", textOverflow: "ellipsis" },
   ".cm-kakoune-status-right": { flexShrink: "0" },
-  ".cm-kakoune-prompt-menu": { display: "grid", padding: "0 0.5ch", maxHeight: "12em", overflow: "hidden" },
+  // Rows are capped at 10 in KakouneUI.renderPromptMenu, so no CSS max-height.
+  ".cm-kakoune-prompt-menu": { display: "grid", padding: "0 0.5ch" },
+  // `display: grid` above would otherwise beat the UA `[hidden]` rule and keep a
+  // dismissed menu on screen; don't rely on the host page to reset it.
+  ".cm-kakoune-prompt-menu[hidden], .cm-kakoune-menu[hidden], .cm-kakoune-info[hidden]": { display: "none" },
   ".cm-kakoune-menu, .cm-kakoune-info": {
     position: "absolute",
     zIndex: "200",
     fontFamily: "monospace",
     whiteSpace: "pre",
+    lineHeight: "1.4",
     maxWidth: "min(80ch, 100%)",
     overflow: "hidden",
   },
