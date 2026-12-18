@@ -36,6 +36,32 @@ session.exec("set-option buffer tabstop 2");
 
 Sessions share registers, options and hooks, like `kak -c` clients of one server.
 
+## Your kakrc
+
+`KakouneEngine.load({ kakrc: true })` sources the bundled kakrc (filetypes, colorschemes,
+the standard commands), then `~/.config/kak/kakrc`. Pass that file's contents as
+`userKakrc`, e.g. from `localStorage`.
+
+A desktop kakrc rarely works as is: every `%sh{}` fails, and `source` stops at the first
+failing command, so one plugin line hides everything after it. `checkKakrc` tries each
+command on its own in a throwaway engine and comments out the ones that can't work here:
+
+```ts
+import { KakouneEngine, checkKakrc } from "kakoune-wasm";
+
+const report = await checkKakrc(pastedKakrc);
+report.counts;  // { ok: 12, "needs-shell": 3, failed: 1 }
+report.units;   // per command: lines, status, Kakoune's error, warnings (e.g. browser-reserved keys)
+report.kakrc;   // the input with failing commands commented out, with the reason
+localStorage.setItem("kakrc", report.kakrc);
+
+const engine = await KakouneEngine.load({ kakrc: true, userKakrc: localStorage.getItem("kakrc") ?? "" });
+```
+
+`openKakrcDialog({ initial, onSave })` is a ready-made dialog (paste, check, review, save)
+built on it; the playground and the standalone app use it. Commands inside hooks and
+command bodies only run later, so they aren't checked.
+
 ## How it works
 
 | Piece | What it does |
@@ -46,6 +72,7 @@ Sessions share registers, options and hooks, like `kak -c` clients of one server
 | `scripts/prerender-sh.py` | Runs the colorschemes' `%sh{}` palette templates at build time so they load without a shell. |
 | `src/engine.ts` | `KakouneEngine` / `KakouneSession`: the embedding API over the bridge exports. |
 | `src/module.ts` | Loads the Emscripten module (`loadKakouneModule`) for custom hosts. |
+| `src/kakrc.ts`, `src/kakrc-dialog.ts` | `checkKakrc` (a splitter mirroring Kakoune's command parser, then per-command checks) and the import dialog. |
 | `src/keys.ts`, `src/faces.ts` | DOM key events to Kakoune key names (`<a-s>`, `<lt>`, ...); Kakoune faces to CSS. |
 
 What the patch changes:

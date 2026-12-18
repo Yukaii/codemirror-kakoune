@@ -19,7 +19,8 @@
     "@codemirror/view": "^6.44.3",
     "@lezer/highlight": "^1.2.5",
     "codemirror": "^6.0.2",
-    "codemirror-kakoune": "workspace:*"
+    "codemirror-kakoune": "workspace:*",
+    "kakoune-wasm": "workspace:*"
   },
   "devDependencies": {
     "@types/codemirror": "^5.60.18",

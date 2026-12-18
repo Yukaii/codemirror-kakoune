@@ -70,6 +70,19 @@ export class Kakoune {
     if (status !== 0) this.finish(status);
   }
 
+  /** Read a file under $HOME, or "" if it doesn't exist. */
+  readHomeFile(path: string): string {
+    const full = `${HOME}/${path}`;
+    return this.mod.FS.analyzePath(full).exists ? this.mod.FS.readFile(full, { encoding: "utf8" }) : "";
+  }
+
+  /** Write a file under $HOME and wait until it is saved to IndexedDB. */
+  async writeHomeFile(path: string, contents: string): Promise<void> {
+    this.mod.FS.writeFile(`${HOME}/${path}`, contents);
+    if (!this.mod.IDBFS) return;
+    await new Promise<void>((resolve, reject) => this.mod.FS.syncfs(false, (err) => (err ? reject(err) : resolve())));
+  }
+
   send(method: string, ...params: unknown[]) {
     if (this.exited) return;
     this.mod.ccall("kak_send", null, ["string"], [JSON.stringify({ jsonrpc: "2.0", method, params }) + "\n"]);

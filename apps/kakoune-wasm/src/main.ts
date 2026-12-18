@@ -1,5 +1,5 @@
 import { Kakoune } from "./kakoune";
-import { charKey, keyFromEvent } from "kakoune-wasm";
+import { charKey, keyFromEvent, openKakrcDialog } from "kakoune-wasm";
 import { Renderer } from "./renderer";
 import { WELCOME } from "./welcome";
 import "./style.css";
@@ -33,6 +33,17 @@ const kak = await Kakoune.start({
   },
 });
 loading.hidden = true;
+
+// --- kakrc import ----------------------------------------------------------
+document.querySelector("#kakrc-button")!.addEventListener("click", () => {
+  void openKakrcDialog({
+    initial: kak.readHomeFile(".config/kak/kakrc"),
+    onSave: async (kakrc) => {
+      await kak.writeHomeFile(".config/kak/kakrc", kakrc);
+      location.reload();
+    },
+  }).then(() => focus());
+});
 
 // --- size ------------------------------------------------------------------
 function resize() {

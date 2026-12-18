@@ -15,4 +15,15 @@ export {
 } from "./engine.js";
 export { loadKakouneModule, withCString, HOME, RUNTIME_DIR, type KakouneModule, type LoadOptions, type EmscriptenFS } from "./module.js";
 export { keyFromEvent, charKey } from "./keys.js";
+export {
+  checkKakrc,
+  splitKakrc,
+  USER_KAKRC_PATH,
+  type CheckKakrcOptions,
+  type KakrcReport,
+  type KakrcUnit,
+  type KakrcUnitReport,
+  type KakrcUnitStatus,
+} from "./kakrc.js";
+export { openKakrcDialog, type KakrcDialogOptions } from "./kakrc-dialog.js";
 export { resolveColor, faceStyle, KAKOUNE_PALETTE } from "./faces.js";

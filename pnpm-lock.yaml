@@ -127,6 +127,9 @@ importers:
       codemirror-kakoune:
         specifier: workspace:*
         version: link:../../packages/codemirror-kakoune
+      kakoune-wasm:
+        specifier: workspace:*
+        version: link:../../packages/kakoune-wasm
     devDependencies:
       '@types/codemirror':
         specifier: ^5.60.18
