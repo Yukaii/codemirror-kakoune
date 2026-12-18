@@ -77,7 +77,9 @@ new EditorView({
 - Edits made through CodeMirror (IME, drag and drop, other extensions, `view.dispatch`)
   are forwarded to Kakoune, so the two stay in sync.
 - `kakouneSession(view)?.exec("set-option global indentwidth 2")` runs Kakoune commands;
-  `KakouneEngine.load({ config, kakrc })` configures the server.
+  `KakouneEngine.load({ config, kakrc, userKakrc })` configures the server. To let users
+  bring their own kakrc, see `checkKakrc` and `openKakrcDialog` in
+  [kakoune-wasm](../kakoune-wasm/README.md#your-kakrc).
 - No shell exists in WebAssembly: `%sh{}`, `|`, `!` and `$` fail with an error.
 - Kakoune's insert-mode completion is limited to prompts by default (`autocomplete prompt`),
   so it does not compete with CodeMirror's.

@@ -3,14 +3,31 @@ import { EditorState } from "@codemirror/state";
 import { javascript } from "@codemirror/lang-javascript";
 import { defaultHighlightStyle, syntaxHighlighting } from "@codemirror/language";
 import { KakouneEngine, kakouneWasm } from "codemirror-kakoune/wasm";
+import { openKakrcDialog } from "kakoune-wasm";
 import { buildPlaygroundEditorTheme, playgroundThemes } from "../themes";
 import "../style.css";
 
 const modePill = document.querySelector<HTMLElement>("#mode-pill")!;
 
+// Your kakrc, checked and saved by the "kakrc" dialog. Loaded after the
+// bundled kakrc (filetypes, colorschemes, the standard commands).
+const KAKRC_KEY = "codemirror-kakoune:wasm-kakrc";
+const userKakrc = localStorage.getItem(KAKRC_KEY) ?? "";
+
 // One Kakoune server for the page; each editor is a client of it, so they
 // share registers, options and hooks like `kak -c` sessions do.
-const engine = await KakouneEngine.load();
+const engine = await KakouneEngine.load({ kakrc: true, userKakrc });
+
+document.querySelector("#kakrc-button")!.addEventListener("click", () => {
+  void openKakrcDialog({
+    initial: userKakrc,
+    onSave: (kakrc) => {
+      if (kakrc.trim()) localStorage.setItem(KAKRC_KEY, kakrc);
+      else localStorage.removeItem(KAKRC_KEY);
+      location.reload();
+    },
+  });
+});
 
 function editor(parent: HTMLElement, doc: string, bufferName: string) {
   return new EditorView({

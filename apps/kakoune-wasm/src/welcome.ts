@@ -10,7 +10,8 @@ emulation, so every command, key and option behaves exactly like \`kak\`.
 - \`x\` select line, \`<a-s>\` split on lines, \`<a-j>\` join
 - \`:colorscheme \` lists the colorschemes (try gruvbox-dark), \`:e foo.js\` opens a file
 - \`:w\` writes to this browser's storage (IndexedDB), so files survive a reload
-- \`:e ~/.config/kak/kakrc\` is your kakrc, sourced on start up
+- \`:e ~/.config/kak/kakrc\` is your kakrc, sourced on start up; "import kakrc" (top
+  right) checks a desktop kakrc and keeps what works here
 
 ## What does not work
 

@@ -43,6 +43,12 @@ export interface EngineOptions extends LoadOptions {
   kakrc?: boolean;
   /** Kakoune commands run once at start up, e.g. "set-option global tabstop 4". */
   config?: string;
+  /**
+   * Contents of the user kakrc (`~/.config/kak/kakrc`), sourced after the
+   * bundled one. Needs `kakrc: true`. Use {@link checkKakrc} to turn a desktop
+   * kakrc into one that works here.
+   */
+  userKakrc?: string;
 }
 
 export interface SessionOptions {
@@ -58,6 +64,7 @@ export interface SessionOptions {
 export class KakouneEngine {
   private readonly sessions = new Map<number, KakouneSession>();
   private tickQueued = false;
+  private disposed = false;
   private timer: ReturnType<typeof setTimeout> | undefined;
 
   private constructor(readonly module: KakouneModule) {
@@ -69,7 +76,9 @@ export class KakouneEngine {
   /** Load the WebAssembly module and start a headless Kakoune server. */
   static async load(options: EngineOptions = {}): Promise<KakouneEngine> {
     const mod = await loadKakouneModule(options);
-    mod.FS.mkdirTree(`${mod.ENV.HOME ?? "/home/web_user"}/.config/kak`);
+    const configDir = `${mod.ENV.HOME ?? "/home/web_user"}/.config/kak`;
+    mod.FS.mkdirTree(configDir);
+    if (options.userKakrc !== undefined) mod.FS.writeFile(`${configDir}/kakrc`, options.userKakrc);
     const args = ["-ui", "json", "-d", "-s", "browser"];
     if (!options.kakrc) args.push("-n");
     // Inline completion menus would be drawn by the host; keep them to prompts by default.
@@ -105,14 +114,25 @@ export class KakouneEngine {
    * never delivered re-entrantly (e.g. inside a CodeMirror update).
    */
   scheduleTick() {
-    if (this.tickQueued) return;
+    if (this.tickQueued || this.disposed) return;
     this.tickQueued = true;
     queueMicrotask(this.tick);
+  }
+
+  /**
+   * Close every session and stop running Kakoune's main loop. The engine
+   * can't be used afterwards (the WebAssembly memory is freed once unreferenced).
+   */
+  dispose() {
+    for (const session of [...this.sessions.values()]) session.close();
+    this.disposed = true;
+    clearTimeout(this.timer);
   }
 
   private tick = () => {
     this.tickQueued = false;
     clearTimeout(this.timer);
+    if (this.disposed) return;
     const next = this.module._kak_tick();
     // Wake up for Kakoune's own timers (idle hooks, autoinfo delay, ...).
     if (next >= 0) this.timer = setTimeout(this.tick, Math.max(next, 1));
