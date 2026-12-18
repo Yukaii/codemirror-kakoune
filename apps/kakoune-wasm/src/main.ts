@@ -19,7 +19,21 @@ input.setAttribute("autocorrect", "off");
 input.setAttribute("aria-label", "Kakoune input");
 host.append(input);
 
+// ?shell=1: experimental shell commands through a Linux VM (needs JSPI).
+const hint = document.querySelector<HTMLElement>(".hint")!;
+let shell: Awaited<ReturnType<typeof import("./shell").loadShell>> | undefined;
+if (new URLSearchParams(location.search).has("shell")) {
+  const { loadShell, shellSupported } = await import("./shell");
+  if (shellSupported()) {
+    loading.textContent = "Booting Linux for the shell…";
+    shell = await loadShell((msg) => { hint.textContent = msg; });
+  } else {
+    hint.textContent = "shell: this browser has no JSPI (WebAssembly.Suspending)";
+  }
+}
+
 const kak = await Kakoune.start({
+  shell,
   args: ["welcome.md"],
   seedFiles: {
     "welcome.md": WELCOME,

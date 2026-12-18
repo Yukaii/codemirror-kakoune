@@ -14,6 +14,10 @@ export type RpcMessage = { jsonrpc: "2.0"; method: string; params: unknown[] };
 
 export { HOME };
 
+/** What the shell build hands the host for each %sh{}, |, ! and $. */
+export interface ShellRequest { cmd: string; params: string[]; env: string[]; input: string }
+export interface ShellResult { stdout: string; stderr: string; status: number }
+
 export interface KakouneOptions {
   onMessage(message: RpcMessage): void;
   onExit(status: number): void;
@@ -21,25 +25,45 @@ export interface KakouneOptions {
   seedFiles?: Record<string, string>;
   /** Command line arguments after `-ui json`. */
   args?: string[];
+  /**
+   * Experimental: run shell commands on the host. Needs the JSPI shell build
+   * (`factory`), whose exports may suspend and return Promises.
+   */
+  shell?: { factory: (moduleArg: object) => Promise<unknown>; run(request: ShellRequest): Promise<ShellResult> };
 }
+
+type AsyncExports = {
+  _kak_send(json: number): number | Promise<number>;
+  _kak_tick(): number | Promise<number>;
+};
 
 export class Kakoune {
   private tickTimer: ReturnType<typeof setTimeout> | undefined;
   private syncTimer: ReturnType<typeof setTimeout> | undefined;
   private exited = false;
-  private constructor(private readonly mod: KakouneModule, private readonly opts: KakouneOptions) {}
+  // Every call into wasm goes through this queue: with the shell build a call
+  // can suspend (waiting for the shell), and Kakoune must not be re-entered.
+  private queue: Promise<unknown> = Promise.resolve();
+  private constructor(private readonly mod: KakouneModule & AsyncExports, private readonly opts: KakouneOptions) {}
 
   static async start(opts: KakouneOptions): Promise<Kakoune> {
     let kak: Kakoune | undefined;
-    const mod = await loadKakouneModule();
+    const mod = await loadKakouneModule(opts.shell ? { factory: opts.shell.factory } : {}) as KakouneModule & AsyncExports;
+    if (opts.shell) Object.assign(mod, { kakShell: opts.shell.run });
     mod.onKakouneMessage = (text: string) => {
       // One call per message, but be lenient about batching.
       for (const line of text.split("\n")) if (line) kak?.opts.onMessage(JSON.parse(line) as RpcMessage);
     };
     kak = new Kakoune(mod, opts);
     await kak.mountHome();
-    kak.boot();
+    await kak.boot();
     return kak;
+  }
+
+  private enqueue<T>(fn: () => T | Promise<T>): Promise<T> {
+    const run = this.queue.then(fn);
+    this.queue = run.catch((e) => console.error(e));
+    return run;
   }
 
   /** Persist $HOME (your files and ~/.config/kak/kakrc) in IndexedDB. */
@@ -63,10 +87,11 @@ export class Kakoune {
     }
   }
 
-  private boot() {
+  private async boot() {
     // cwd = $HOME so buffer names are short and :e/:w are relative to it.
     this.mod.FS.chdir(HOME);
-    const status = this.mod.callMain(["-ui", "json", ...(this.opts.args ?? [])]);
+    // A Promise when the kakrc ran a shell command (the shell build suspends).
+    const status = await (this.mod.callMain(["-ui", "json", ...(this.opts.args ?? [])]) as number | Promise<number>);
     if (status !== 0) this.finish(status);
   }
 
@@ -85,17 +110,30 @@ export class Kakoune {
 
   send(method: string, ...params: unknown[]) {
     if (this.exited) return;
-    this.mod.ccall("kak_send", null, ["string"], [JSON.stringify({ jsonrpc: "2.0", method, params }) + "\n"]);
+    const json = JSON.stringify({ jsonrpc: "2.0", method, params }) + "\n";
+    void this.enqueue(async () => {
+      if (this.exited) return;
+      const ptr = this.mod.stringToNewUTF8(json);
+      try {
+        await this.mod._kak_send(ptr);
+      } finally {
+        this.mod._free(ptr);
+      }
+    });
     this.tick();
   }
 
   private tick = () => {
     clearTimeout(this.tickTimer);
-    const next = this.mod._kak_tick();
-    if (next === -2) return this.finish(this.mod._kak_exit_status());
-    // Wake up for Kakoune's own timers (idle hooks, autoinfo, ...).
-    if (next >= 0) this.tickTimer = setTimeout(this.tick, Math.max(next, 1));
-    this.scheduleSync();
+    void this.enqueue(async () => {
+      if (this.exited) return;
+      const next = await this.mod._kak_tick();
+      if (next === -2) return this.finish(this.mod._kak_exit_status());
+      // Wake up for Kakoune's own timers (idle hooks, autoinfo, ...).
+      clearTimeout(this.tickTimer);
+      if (next >= 0) this.tickTimer = setTimeout(this.tick, Math.max(next, 1));
+      this.scheduleSync();
+    });
   };
 
   private scheduleSync() {

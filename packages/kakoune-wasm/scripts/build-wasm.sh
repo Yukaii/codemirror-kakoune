@@ -3,6 +3,10 @@
 #
 #   ./scripts/build-wasm.sh           # release build
 #   DEBUG=1 ./scripts/build-wasm.sh   # -O0 -g, assertions on
+#   KAK_WASM_SHELL=1 ./scripts/build-wasm.sh
+#       Experimental: shell commands (%sh{}, |, !, $) are handed to the host
+#       through Module.kakShell, using JSPI to wait for it. Output goes to
+#       src/wasm-shell/, and the exports that can run a shell return Promises.
 #
 # Output: src/wasm/kak.mjs + src/wasm/kak.wasm (an ES module factory, `createKakoune`).
 set -euo pipefail
@@ -42,6 +46,16 @@ else
   OPT="-O2"; LINK_OPT="-O2"
 fi
 CXXFLAGS="-std=c++2b $OPT -fsized-deallocation -fwasm-exceptions -Wno-unused-parameter -Wno-sign-compare"
+SHELL_LINK=()
+if [ -n "${KAK_WASM_SHELL:-}" ]; then
+  CXXFLAGS="$CXXFLAGS -DKAK_WASM_SHELL"
+  BUILD_DIR="$APP_DIR/.build-shell"
+  OUT_DIR="$APP_DIR/src/wasm-shell"
+  # Every export that can reach ShellManager::eval (any key can run a hook).
+  SHELL_LINK=(-sJSPI
+    "-sJSPI_EXPORTS=main,kak_tick,kak_send,kak_bridge_open,kak_bridge_keys,kak_bridge_paste,kak_bridge_replace,kak_bridge_select,kak_bridge_exec,kak_bridge_resize,kak_bridge_close"
+    "-sDEFAULT_LIBRARY_FUNCS_TO_INCLUDE=\$UTF8ToString,\$stringToNewUTF8")
+fi
 KAK_VERSION="$(git -C "$SRC_DIR" describe --tags --always | sed s/^v//)-wasm"
 
 mkdir -p "$BUILD_DIR/obj" "$OUT_DIR"
@@ -99,6 +113,7 @@ em++ "$BUILD_DIR"/obj/*.o -o "$OUT_DIR/kak.mjs" \
   -sENVIRONMENT=web,worker,node \
   -sEXPORTED_FUNCTIONS=_main,_malloc,_free,_kak_send,_kak_tick,_kak_exit_status,_kak_bridge_open,_kak_bridge_close,_kak_bridge_keys,_kak_bridge_paste,_kak_bridge_resize,_kak_bridge_replace,_kak_bridge_select,_kak_bridge_exec \
   -sEXPORTED_RUNTIME_METHODS=callMain,ccall,FS,ENV,IDBFS,HEAP32,stringToNewUTF8 -lidbfs.js \
+  "${SHELL_LINK[@]}" \
   --embed-file "$RUNTIME@/kak/share/kak"
 
 ls -lh "$OUT_DIR"/kak.*

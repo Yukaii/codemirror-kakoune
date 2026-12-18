@@ -57,11 +57,17 @@ export interface LoadOptions {
   onModule?: (mod: KakouneModule) => void;
   /** Override where kak.wasm is fetched from. */
   locateFile?: (path: string, prefix: string) => string;
+  /**
+   * Another build's module factory, e.g. the experimental shell build
+   * (`KAK_WASM_SHELL=1 scripts/build-wasm.sh`, src/wasm-shell/kak.mjs).
+   */
+  factory?: (moduleArg: object) => Promise<unknown>;
 }
 
 /** Instantiate the Kakoune WebAssembly module. `main` has not run yet. */
 export async function loadKakouneModule(options: LoadOptions = {}): Promise<KakouneModule> {
-  return (await createKakoune({
+  const factory = options.factory ?? createKakoune;
+  return (await factory({
     print: options.print ?? ((s: string) => console.log("[kak]", s)),
     printErr: options.printErr ?? ((s: string) => console.warn("[kak]", s)),
     ...(options.locateFile ? { locateFile: options.locateFile } : {}),

@@ -377,10 +377,45 @@ index 7c71cf80..b87267f5 100644
  }
  
 diff --git a/src/shell_manager.cc b/src/shell_manager.cc
-index 565f92c9..3bd8acc2 100644
+index 565f92c9..f0d03985 100644
 --- a/src/shell_manager.cc
 +++ b/src/shell_manager.cc
-@@ -46,6 +46,10 @@ ShellManager::ShellManager(ConstArrayView<EnvVarDesc> builtin_env_vars)
+@@ -23,6 +23,34 @@
+ #include <cstdlib>
+ #include <errno.h>
+ 
++#if defined(__EMSCRIPTEN__) and defined(KAK_WASM_SHELL)
++#include "json.hh"
++#include <emscripten.h>
++
++// Shell commands run on the host: Module.kakShell({ cmd, params, env, input })
++// resolves to { stdout, stderr, status }, e.g. by running `sh -c cmd` in a Linux
++// VM. Built with JSPI, this import suspends the wasm stack until the Promise
++// settles, so Kakoune's synchronous ShellManager::eval() works unchanged.
++EM_ASYNC_JS(int, kak_wasm_shell_eval, (const char* request), {
++    Module.kakShellResult = null;
++    try {
++        if (!Module.kakShell) throw new Error("no shell: the host did not set Module.kakShell");
++        const result = await Module.kakShell(JSON.parse(UTF8ToString(request)));
++        Module.kakShellResult = result;
++        return result.status | 0;
++    } catch (e) {
++        Module.kakShellResult = { error: String((e && e.message) || e) };
++        return -2;
++    }
++});
++
++// 0: stdout, 1: stderr, 2: error of the last kak_wasm_shell_eval (malloc'ed).
++EM_JS(char*, kak_wasm_shell_take, (int which), {
++    const r = Module.kakShellResult || {};
++    return stringToNewUTF8(String([r.stdout, r.stderr, r.error][which] || ""));
++});
++#endif
++
+ #if defined(__CYGWIN__) || defined(__APPLE__)
+ #define vfork fork
+ #endif
+@@ -46,6 +74,10 @@ ShellManager::ShellManager(ConstArrayView<EnvVarDesc> builtin_env_vars)
          return S_ISREG(st.st_mode) and executable;
      };
  
@@ -391,11 +426,36 @@ index 565f92c9..3bd8acc2 100644
      if (const char* shell = getenv("KAKOUNE_POSIX_SHELL"))
      {
          if (not is_executable(shell))
-@@ -297,6 +301,11 @@ std::pair<String, int> ShellManager::eval(
+@@ -297,6 +329,36 @@ std::pair<String, int> ShellManager::eval(
      });
  
      auto spawn_time = profile ? Clock::now() : Clock::time_point{};
-+#ifdef __EMSCRIPTEN__
++#if defined(__EMSCRIPTEN__) and defined(KAK_WASM_SHELL)
++    {
++        String input;
++        for (StringView chunk = input_generator(); not chunk.empty(); chunk = input_generator())
++            input += chunk;
++        const String request = "{\"cmd\":" + to_json(cmdline) +
++                               ",\"params\":" + to_json(shell_context.params) +
++                               ",\"env\":" + to_json(ConstArrayView<String>{kak_env}) +
++                               ",\"input\":" + to_json(input) + "}";
++        const int status = kak_wasm_shell_eval(request.c_str());
++        auto take = [](int which) {
++            char* str = kak_wasm_shell_take(which);
++            String res{str};
++            free(str);
++            return res;
++        };
++        if (status == -2)
++            throw runtime_error{format("shell: {}", take(2))};
++        if (String err = take(1); not err.empty())
++            write_to_debug_buffer(format("shell stderr: <<<\n{}>>>", err));
++        if (profile)
++            write_to_debug_buffer(format("shell execution took {} us",
++                (size_t)std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - start_time).count()));
++        return { take(0), status };
++    }
++#elif defined(__EMSCRIPTEN__)
 +    // There is no fork/exec in WebAssembly: %sh{}, $, | and friends fail
 +    // like a missing command would, so that try/catch in scripts works.
 +    throw runtime_error{"shell commands are not available in the browser build"};
@@ -403,7 +463,7 @@ index 565f92c9..3bd8acc2 100644
      auto shell = spawn_shell(m_shell.c_str(), cmdline, shell_context.params, kak_env, true);
      auto wait_time = Clock::now();
  
-@@ -375,6 +384,9 @@ Shell ShellManager::spawn(StringView cmdline, const Context& context,
+@@ -375,6 +437,9 @@ Shell ShellManager::spawn(StringView cmdline, const Context& context,
          return join(get_val(name, context) | transform(quoter(quoting)), ' ', false);
      });
  
