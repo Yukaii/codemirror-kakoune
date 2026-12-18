@@ -9,3 +9,6 @@ pnpm-debug.log*
 packages/obsidian-kakoune/main.js
 /main.js
 /styles.css
+
+# Emscripten SDK installed by mymindstorm/setup-emsdk in CI
+emsdk-cache/
