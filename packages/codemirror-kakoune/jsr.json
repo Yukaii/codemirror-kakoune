@@ -6,6 +6,7 @@
   "imports": {
     "kakoune-core-js": "jsr:@ykmade/kakoune-core-js@^0.6.0"
   },
+  "minimumDependencyAge": 0,
   "publish": {
     "include": [
       "src",
