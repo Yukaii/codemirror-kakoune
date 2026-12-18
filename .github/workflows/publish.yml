@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Version bump type'
+        description: 'Version bump type ("resume" skips the bump and finishes publishing the current version)'
         required: true
         default: 'patch'
         type: choice
@@ -15,6 +15,7 @@ on:
           - patch
           - minor
           - major
+          - resume
 
 permissions:
   id-token: write # OIDC for npm trusted publishing and JSR
@@ -41,13 +42,13 @@ jobs:
           cache: 'pnpm'
 
       - name: Configure Git
-        if: github.event_name == 'workflow_dispatch'
+        if: github.event_name == 'workflow_dispatch' && inputs.version != 'resume'
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
 
       - name: Bump version & sync packages
-        if: github.event_name == 'workflow_dispatch'
+        if: github.event_name == 'workflow_dispatch' && inputs.version != 'resume'
         run: |
           pnpm --filter codemirror-kakoune exec npm version ${{ inputs.version }} --no-git-tag-version
           node scripts/sync-jsr-version.mjs
@@ -77,20 +78,32 @@ jobs:
         run: pnpm run build
 
       - name: Publish to NPM
+        # Skips versions already on the registry, so a partly failed release
+        # can be finished by dispatching again with "resume".
         run: |
-          pnpm --filter kakoune-core-js publish --access public --no-git-checks
-          pnpm --filter kakoune-wasm publish --access public --no-git-checks
-          pnpm --filter codemirror-kakoune publish --access public --no-git-checks
-          pnpm --filter codemirror-kakoune-cm5 publish --access public --no-git-checks
+          for dir in kakoune-core kakoune-wasm codemirror-kakoune codemirror-kakoune-cm5; do
+            name=$(node -p "require('./packages/$dir/package.json').name")
+            version=$(node -p "require('./packages/$dir/package.json').version")
+            if [ -n "$(npm view "$name@$version" version 2>/dev/null)" ]; then
+              echo "::notice::$name@$version is already on npm, skipping"
+            else
+              pnpm --filter "$name" publish --access public --no-git-checks
+            fi
+          done
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
       - name: Publish to JSR
         run: |
-          npx jsr publish
-          cd ../codemirror-kakoune && npx jsr publish
-          cd ../codemirror-kakoune-cm5 && npx jsr publish
-        working-directory: packages/kakoune-core
+          for dir in kakoune-core codemirror-kakoune codemirror-kakoune-cm5; do
+            name=$(node -p "require('./packages/$dir/jsr.json').name")
+            version=$(node -p "require('./packages/$dir/jsr.json').version")
+            if curl -fsS "https://jsr.io/$name/meta.json" | node -e "process.exit(JSON.parse(require('fs').readFileSync(0)).versions['$version'] ? 0 : 1)"; then
+              echo "::notice::$name@$version is already on JSR, skipping"
+            else
+              (cd "packages/$dir" && npx jsr publish)
+            fi
+          done
 
       - name: Extract version and tag
         run: |
@@ -109,6 +122,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "::notice::Release $TAG already exists, skipping"
+            exit 0
+          fi
           gh release create "$TAG" \
             --title "Release v${VERSION}" \
             --generate-notes
