@@ -5,6 +5,11 @@
 // buffer changes, selections and mode are mirrored into CodeMirror, which only
 // renders. Edits made through CodeMirror itself (IME, drag and drop, other
 // extensions, programmatic dispatches) are forwarded to Kakoune.
+//
+// With a shell (`KakouneEngine.load({ shell })`), Kakoune can be suspended
+// while a shell command runs. Keys keep going to it (queued, like a terminal),
+// but edits and selections made through CodeMirror are refused until it is
+// done, since their positions would be stale by then.
 
 import {
   Annotation,
@@ -32,7 +37,7 @@ import { charKey, keyFromEvent, type KakouneEngine, type KakouneSession, type Ka
 import { charAfter, kakouneToSelection, lineChangesToSpecs, selectionToKakoune, toCoord } from "./sync";
 import { KakouneUI } from "./ui";
 
-export { KakouneEngine, type EngineOptions } from "kakoune-wasm";
+export { KakouneEngine, type EngineOptions, type KakouneShell } from "kakoune-wasm";
 
 export interface KakouneWasmOptions {
   /** A loaded engine (`await KakouneEngine.load()`); one engine can serve many editors. */
@@ -58,6 +63,28 @@ const optionsFacet = Facet.define<KakouneWasmOptions, KakouneWasmOptions>({
 });
 
 const setMode: StateEffectType<string> = StateEffect.define<string>();
+const setShellBusy: StateEffectType<boolean> = StateEffect.define<boolean>();
+
+/** True while a shell command (%sh{}, |, !, $) runs and Kakoune is suspended. */
+export const kakouneShellBusyField: StateField<boolean> = StateField.define<boolean>({
+  create: () => false,
+  update(value, tr) {
+    for (const e of tr.effects) if (e.is(setShellBusy)) value = e.value;
+    return value;
+  },
+  provide: (field) => [
+    EditorState.readOnly.from(field),
+    EditorView.editorAttributes.from(field, (busy): Record<string, string> => (busy ? { "data-kakoune-shell-busy": "" } : {})),
+  ],
+});
+
+// Kakoune can't take edits or selections while it is suspended: drop the ones
+// made through CodeMirror (a mirrored change from Kakoune is always let through).
+const refuseWhileBusy = EditorState.transactionFilter.of((tr) => {
+  if (!tr.startState.field(kakouneShellBusyField, false) || tr.annotation(kakouneSync)) return tr;
+  if (!tr.docChanged && !tr.selection) return tr;
+  return tr.effects.length ? { effects: tr.effects } : [];
+});
 const setCursors: StateEffectType<{ cursors: number[]; main: number }> = StateEffect.define();
 
 /** Kakoune's current input mode for this editor. */
@@ -121,8 +148,16 @@ const kakounePlugin = ViewPlugin.fromClass(
   class {
     session: KakouneSession | null = null;
     private size = { rows: 0, cols: 0 };
+    private readonly unsubscribe: () => void;
 
     constructor(readonly view: EditorView) {
+      const { engine } = view.state.facet(optionsFacet);
+      // Deferred: the listener can fire from inside an update of another editor.
+      const report = (busy: boolean) => queueMicrotask(() => {
+        if (view.state.field(kakouneShellBusyField) !== busy) view.dispatch({ effects: setShellBusy.of(busy) });
+      });
+      this.unsubscribe = engine.onShellBusy(report);
+      if (engine.shellBusy) report(true);
       this.open();
     }
 
@@ -212,6 +247,7 @@ const kakounePlugin = ViewPlugin.fromClass(
     }
 
     destroy() {
+      this.unsubscribe();
       this.session?.close();
       this.session = null;
     }
@@ -292,6 +328,7 @@ const kakouneTheme = EditorView.baseTheme({
   },
   ".cm-kakoune-cursor-main": { backgroundColor: "var(--kak-cursor, rgba(197, 200, 198, 0.75))" },
   ".cm-kakoune-eol-cursor": { display: "inline-block", width: "1ch" },
+  "&[data-kakoune-shell-busy] .cm-content": { cursor: "progress" },
   "&[data-kakoune-mode='insert'] .cm-kakoune-cursor": {
     backgroundColor: "transparent",
     boxShadow: "inset 2px 0 0 var(--kak-insert-cursor, currentColor)",
@@ -338,6 +375,8 @@ export function kakouneWasm(options: KakouneWasmOptions): Extension {
     // Without this CodeMirror keeps only the main range of Kakoune's selections.
     EditorState.allowMultipleSelections.of(true),
     kakouneModeField,
+    kakouneShellBusyField,
+    refuseWhileBusy,
     cursorsField,
     kakounePlugin,
     inputHandlers,

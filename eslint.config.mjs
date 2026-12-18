@@ -27,6 +27,7 @@ export default [
       "**/node_modules/**",
       "**/main.js",
       "packages/kakoune-wasm/src/wasm/**",
+      "packages/kakoune-wasm/src/wasm-shell/**",
       "packages/kakoune-wasm/.kakoune/**",
       "packages/kakoune-wasm/.build/**",
       "test/**",

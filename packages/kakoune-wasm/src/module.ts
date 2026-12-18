@@ -43,6 +43,55 @@ export interface KakouneModule {
   onKakouneMessage?: (message: string) => void;
   /** Set by the host: events for embedded sessions (see wasm_bridge.cc). */
   onKakouneBridgeEvent?: (session: number, event: string) => void;
+  /** Set by the host, shell build only: runs %sh{}, |, ! and $. */
+  kakShell?: (request: ShellRequest) => Promise<ShellResult>;
+}
+
+/** A shell command from Kakoune: run it like `sh -c cmd sh ...params`. */
+export interface ShellRequest {
+  cmd: string;
+  /** Positional parameters ($1...). */
+  params: string[];
+  /** The $kak_* variables the command uses, as "name=value". */
+  env: string[];
+  /** Standard input (e.g. the selections for `|`). */
+  input: string;
+}
+
+export interface ShellResult {
+  stdout: string;
+  stderr: string;
+  /** Exit status; -1 if killed. */
+  status: number;
+}
+
+/** Runs Kakoune's shell commands, e.g. in a Linux VM such as unkernel. */
+export type KakouneShell = (request: ShellRequest) => Promise<ShellResult>;
+
+/** Whether this runtime can run the shell build (JSPI). */
+export function shellSupported(): boolean {
+  return typeof (WebAssembly as { Suspending?: unknown }).Suspending === "function";
+}
+
+type ExecResult = { stdout: string | Uint8Array; stderr: string | Uint8Array; exitCode: number | null };
+
+/**
+ * A {@link KakouneShell} from a child_process-like `exec(file, args, { env, input })`,
+ * e.g. unkernel's `vm.exec`: runs `sh -c cmd sh params...` with the $kak_* variables.
+ */
+export function shellFromExec(
+  exec: (file: string, args: string[], options: { env: Record<string, string>; input: string }) => Promise<ExecResult>,
+): KakouneShell {
+  const text = (s: string | Uint8Array) => (typeof s === "string" ? s : new TextDecoder().decode(s));
+  return async ({ cmd, params, env, input }) => {
+    const vars: Record<string, string> = {};
+    for (const kv of env) {
+      const eq = kv.indexOf("=");
+      vars[kv.slice(0, eq)] = kv.slice(eq + 1);
+    }
+    const r = await exec("sh", ["-c", cmd, "sh", ...params], { env: vars, input });
+    return { stdout: text(r.stdout), stderr: text(r.stderr), status: r.exitCode ?? -1 };
+  };
 }
 
 export const RUNTIME_DIR = "/kak/share/kak";
@@ -57,11 +106,21 @@ export interface LoadOptions {
   onModule?: (mod: KakouneModule) => void;
   /** Override where kak.wasm is fetched from. */
   locateFile?: (path: string, prefix: string) => string;
+  /**
+   * Load the shell build: %sh{}, |, ! and $ call `Module.kakShell`, and every
+   * export may suspend (JSPI) and return a Promise. Needs
+   * `WebAssembly.Suspending` ({@link shellSupported}).
+   */
+  shell?: boolean;
 }
 
 /** Instantiate the Kakoune WebAssembly module. `main` has not run yet. */
 export async function loadKakouneModule(options: LoadOptions = {}): Promise<KakouneModule> {
-  return (await createKakoune({
+  // The shell build is only fetched when asked for.
+  const factory: (moduleArg: object) => Promise<unknown> = options.shell
+    ? (await import("./wasm-shell/kak.mjs")).default
+    : createKakoune;
+  return (await factory({
     print: options.print ?? ((s: string) => console.log("[kak]", s)),
     printErr: options.printErr ?? ((s: string) => console.warn("[kak]", s)),
     ...(options.locateFile ? { locateFile: options.locateFile } : {}),

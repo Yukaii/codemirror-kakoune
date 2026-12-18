@@ -17,7 +17,8 @@ emulation, so every command, key and option behaves exactly like \`kak\`.
 
 There is no \`fork()\`/\`exec()\` in WebAssembly, so nothing can spawn a shell:
 \`%sh{}\` expansions, \`|\` \`!\` \`$\` pipes, \`:grep\`, \`:make\`, \`:git\` and
-\`:doc\` fail with an error. Kakscript itself (\`define-command\`, hooks,
+\`:doc\` fail with an error. Open the page with \`?shell=1\` (in a browser with JSPI)
+to run them in a Linux VM in the page instead (unkernel, busybox). Kakscript itself (\`define-command\`, hooks,
 highlighters, \`evaluate-commands\`, registers, mappings) works fully.
 
 Some chords, such as \`<c-w>\` and \`<c-t>\`, are reserved by the browser.

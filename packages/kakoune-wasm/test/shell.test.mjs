@@ -1,0 +1,117 @@
+// The JSPI shell build, with a fake shell that answers after a delay so that
+// every shell command really suspends Kakoune (run `pnpm build` first).
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { KakouneEngine, checkKakrc, shellSupported } from "../dist/index.js";
+
+const quiet = { print: () => {}, printErr: () => {} };
+const delay = (ms) => new Promise((r) => setTimeout(r, ms));
+const calls = [];
+
+/** Understands just enough `sh` for the tests. */
+async function fakeShell({ cmd, params, env, input }) {
+  calls.push({ cmd, params, env, input });
+  await delay(5);
+  const vars = Object.fromEntries(env.map((kv) => [kv.slice(0, kv.indexOf("=")), kv.slice(kv.indexOf("=") + 1)]));
+  if (cmd === "sort") return { stdout: input.split("\n").filter(Boolean).sort().join("\n") + "\n", stderr: "", status: 0 };
+  if (cmd.startsWith("sleep")) { await delay(100); return { stdout: "slept", stderr: "", status: 0 }; }
+  if (cmd === "explode") throw new Error("the VM is gone");
+  if (cmd === "warn") return { stdout: "", stderr: "careful", status: 1 };
+  const echo = /^echo (.*)$/.exec(cmd);
+  if (echo) return { stdout: echo[1].replace(/\$(\w+)/g, (_, n) => vars[n] ?? "") + "\n", stderr: "", status: 0 };
+  return { stdout: "", stderr: `sh: ${cmd}: not found`, status: 127 };
+}
+
+const skip = !shellSupported() && "no JSPI in this runtime";
+
+function mirror(engine, text) {
+  const host = { text, events: [] };
+  host.session = engine.open({
+    text,
+    onEvent(e) {
+      host.events.push(e);
+      if (e.changes) {
+        const lines = (host.text + "\n").split(/(?<=\n)/);
+        for (const [line, removed, inserted] of [...e.changes].reverse())
+          lines.splice(line, removed, ...inserted.split(/(?<=\n)/).filter(Boolean));
+        host.text = lines.join("").slice(0, -1);
+      }
+    },
+  });
+  return host;
+}
+
+async function settle(engine) {
+  // Until no shell command runs and the queue is drained.
+  for (let i = 0; i < 200; i++) {
+    await delay(10);
+    if (!engine.shellBusy) {
+      await delay(10);
+      if (!engine.shellBusy) return;
+    }
+  }
+  throw new Error("shell never settled");
+}
+
+const read = (engine, path) => engine.module.FS.readFile(path, { encoding: "utf8" });
+
+// Disposed after each test, even a failing one (its timers would keep node alive).
+async function load(t, options) {
+  const engine = await KakouneEngine.load({ ...quiet, shell: fakeShell, ...options });
+  t.after(() => engine.dispose());
+  return engine;
+}
+
+test("%sh{} runs on the host shell with the $kak_* variables", { skip }, async (t) => {
+  const engine = await load(t);
+  const host = mirror(engine, "");
+  await host.session.exec("declare-option str who world; echo -to-file /tmp/sh1 %sh{echo hello $kak_opt_who}");
+  assert.equal(read(engine, "/tmp/sh1"), "hello world");
+  assert.deepEqual(calls.at(-1).env, ["kak_opt_who=world"]);
+});
+
+test("| pipes the selections through the shell and the host mirrors the result", { skip }, async (t) => {
+  const engine = await load(t);
+  const host = mirror(engine, "pear\napple\nfig");
+  await host.session.keys("%|sort<ret>");
+  await settle(engine);
+  assert.equal(host.text, "apple\nfig\npear");
+});
+
+test("keys sent while a shell command runs are applied after it, in order", { skip }, async (t) => {
+  const engine = await load(t);
+  const host = mirror(engine, "x");
+  const busy = [];
+  engine.onShellBusy((b) => busy.push(b));
+  void host.session.exec("echo -to-file /tmp/sh3 %sh{sleep 1}");
+  await delay(20); // after the session's own open call
+  assert.equal(engine.shellBusy, true);
+  host.session.keys("g", "g", "O", "a", "b", "c", "<esc>");
+  host.session.keys("g", "j", "o", "d", "<esc>");
+  await settle(engine);
+  assert.equal(read(engine, "/tmp/sh3"), "slept");
+  assert.equal(host.text, "abc\nx\nd");
+  assert.deepEqual(busy, [true, false]);
+});
+
+test("a failing shell is a Kakoune error that try/catch handles; stderr goes to *debug*", { skip }, async (t) => {
+  const engine = await load(t);
+  const host = mirror(engine, "");
+  await host.session.exec("try %{ echo %sh{explode} } catch %{ echo -to-file /tmp/sh4 caught: %val{error} }");
+  assert.equal(read(engine, "/tmp/sh4"), "caught: shell: the VM is gone");
+  await host.session.exec("echo %sh{warn}; evaluate-commands -buffer *debug* %{ write -force /tmp/debug }");
+  assert.match(read(engine, "/tmp/debug"), /shell stderr: <<<\ncareful>>>/);
+});
+
+test("a %sh{} in the kakrc runs at start up", { skip }, async (t) => {
+  const engine = await load(t, { kakrc: true, userKakrc: "declare-option str boot %sh{echo booted}\n" });
+  const host = mirror(engine, "");
+  await host.session.exec("echo -to-file /tmp/sh5 %opt{boot}");
+  assert.equal(read(engine, "/tmp/sh5"), "booted");
+});
+
+test("checkKakrc with a shell runs %sh{} instead of commenting it out", { skip }, async () => {
+  const report = await checkKakrc("set-option global tabstop %sh{echo 3}\nevaluate-commands %sh{explode}\n", { shell: fakeShell });
+  assert.deepEqual(report.units.map((u) => u.status), ["ok", "failed"]);
+  assert.match(report.units[1].error, /the VM is gone/);
+});

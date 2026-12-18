@@ -1,5 +1,5 @@
 import { Kakoune } from "./kakoune";
-import { charKey, keyFromEvent, openKakrcDialog } from "kakoune-wasm";
+import { charKey, keyFromEvent, openKakrcDialog, shellSupported, type KakouneShell } from "kakoune-wasm";
 import { Renderer } from "./renderer";
 import { WELCOME } from "./welcome";
 import "./style.css";
@@ -19,7 +19,21 @@ input.setAttribute("autocorrect", "off");
 input.setAttribute("aria-label", "Kakoune input");
 host.append(input);
 
+// ?shell=1: experimental shell commands through a Linux VM (needs JSPI).
+const hint = document.querySelector<HTMLElement>(".hint")!;
+let shell: KakouneShell | undefined;
+if (new URLSearchParams(location.search).has("shell")) {
+  const { loadShell } = await import("./shell");
+  if (shellSupported()) {
+    loading.textContent = "Booting Linux for the shell…";
+    shell = await loadShell((msg) => { hint.textContent = msg; });
+  } else {
+    hint.textContent = "shell: this browser has no JSPI (WebAssembly.Suspending)";
+  }
+}
+
 const kak = await Kakoune.start({
+  shell,
   args: ["welcome.md"],
   seedFiles: {
     "welcome.md": WELCOME,
@@ -38,6 +52,7 @@ loading.hidden = true;
 document.querySelector("#kakrc-button")!.addEventListener("click", () => {
   void openKakrcDialog({
     initial: kak.readHomeFile(".config/kak/kakrc"),
+    check: { shell },
     onSave: async (kakrc) => {
       await kak.writeHomeFile(".config/kak/kakrc", kakrc);
       location.reload();

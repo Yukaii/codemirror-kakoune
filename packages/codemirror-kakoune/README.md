@@ -80,7 +80,10 @@ new EditorView({
   `KakouneEngine.load({ config, kakrc, userKakrc })` configures the server. To let users
   bring their own kakrc, see `checkKakrc` and `openKakrcDialog` in
   [kakoune-wasm](../kakoune-wasm/README.md#your-kakrc).
-- No shell exists in WebAssembly: `%sh{}`, `|`, `!` and `$` fail with an error.
+- No shell exists in WebAssembly: `%sh{}`, `|`, `!` and `$` fail with an error, unless the
+  engine gets one (`KakouneEngine.load({ shell })`, e.g. a Linux VM in the page; see
+  [kakoune-wasm](../kakoune-wasm/README.md#shell-commands-experimental)). The editor is
+  read-only while a shell command runs.
 - Kakoune's insert-mode completion is limited to prompts by default (`autocomplete prompt`),
   so it does not compete with CodeMirror's.
 

@@ -13,6 +13,7 @@
     "vite": "^8.4.4"
   },
   "dependencies": {
-    "kakoune-wasm": "workspace:*"
+    "kakoune-wasm": "workspace:*",
+    "unkernel": "0.3.0-261211-8c60aa6"
   }
 }
