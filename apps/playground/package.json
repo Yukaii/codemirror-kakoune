@@ -20,7 +20,8 @@
     "@lezer/highlight": "^1.2.5",
     "codemirror": "^6.0.2",
     "codemirror-kakoune": "workspace:*",
-    "kakoune-wasm": "workspace:*"
+    "kakoune-wasm": "workspace:*",
+    "unkernel": "0.3.0-261211-8c60aa6"
   },
   "devDependencies": {
     "@types/codemirror": "^5.60.18",

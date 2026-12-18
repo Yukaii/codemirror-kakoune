@@ -18,6 +18,9 @@
           <a href="https://github.com/Yukaii/codemirror-kakoune" class="github-link" target="_blank" rel="noopener noreferrer" aria-label="GitHub Repository">↗</a>
         </div>
         <div class="controls">
+          <button id="shell-button" class="control config-toggle" type="button" title="Run %sh{}, |, ! and $ in a Linux VM in the page (13 MB)">
+            <span>shell</span> <strong>off</strong>
+          </button>
           <button id="kakrc-button" class="control config-toggle" type="button" title="Bring your own kakrc">
             <span>kakrc</span>
           </button>
@@ -30,7 +33,10 @@
         <div id="editor-notes" class="wasm-pane"></div>
       </div>
 
-      <footer class="footer"><span>real <a href="https://kakoune.org" target="_blank" rel="noopener noreferrer">kakoune</a> compiled to WebAssembly, rendered by <a href="https://codemirror.net" target="_blank" rel="noopener noreferrer">CodeMirror 6</a></span></footer>
+      <footer class="footer">
+        <span>real <a href="https://kakoune.org" target="_blank" rel="noopener noreferrer">kakoune</a> compiled to WebAssembly, rendered by <a href="https://codemirror.net" target="_blank" rel="noopener noreferrer">CodeMirror 6</a></span>
+        <span id="shell-note" hidden>· shell: <span></span> by <a href="https://unkernel.dev" target="_blank" rel="noopener noreferrer">unkernel</a> (<a href="https://github.com/pithings/unkernel" target="_blank" rel="noopener noreferrer">GPL-2.0 source</a>)</span>
+      </footer>
     </main>
     <script type="module" src="./main.ts"></script>
   </body>

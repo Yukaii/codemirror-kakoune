@@ -13,7 +13,20 @@ export {
   type KakouneLine,
   type KakouneColor,
 } from "./engine.js";
-export { loadKakouneModule, withCString, HOME, RUNTIME_DIR, type KakouneModule, type LoadOptions, type EmscriptenFS } from "./module.js";
+export {
+  loadKakouneModule,
+  withCString,
+  shellSupported,
+  shellFromExec,
+  HOME,
+  RUNTIME_DIR,
+  type KakouneModule,
+  type LoadOptions,
+  type EmscriptenFS,
+  type KakouneShell,
+  type ShellRequest,
+  type ShellResult,
+} from "./module.js";
 export { keyFromEvent, charKey } from "./keys.js";
 export {
   checkKakrc,

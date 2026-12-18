@@ -1,7 +1,7 @@
 // A framework-free dialog for bringing a desktop kakrc to the browser: paste
 // it, check it with checkKakrc(), review what can't work here, save the rest.
 
-import { checkKakrc, type KakrcReport, type KakrcUnitReport } from "./kakrc.js";
+import { checkKakrc, type CheckKakrcOptions, type KakrcReport, type KakrcUnitReport } from "./kakrc.js";
 
 export interface KakrcDialogOptions {
   /** The web kakrc saved so far, shown for editing. */
@@ -10,6 +10,8 @@ export interface KakrcDialogOptions {
   onSave(kakrc: string): void | Promise<void>;
   /** Label of the save button. Default "Save and reload". */
   saveLabel?: string;
+  /** Passed to checkKakrc, e.g. `{ shell }` when the host runs shell commands. */
+  check?: CheckKakrcOptions;
 }
 
 const STYLE_ID = "kakoune-kakrc-dialog-style";
@@ -89,7 +91,7 @@ export function openKakrcDialog(options: KakrcDialogOptions): Promise<void> {
     check.disabled = true;
     check.textContent = "Checking…";
     try {
-      checked = await checkKakrc(textarea.value);
+      checked = await checkKakrc(textarea.value, options.check);
     } catch (e) {
       summary.hidden = false;
       summary.textContent = `Check failed: ${(e as Error).message}`;

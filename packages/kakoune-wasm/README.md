@@ -62,11 +62,51 @@ const engine = await KakouneEngine.load({ kakrc: true, userKakrc: localStorage.g
 built on it; the playground and the standalone app use it. Commands inside hooks and
 command bodies only run later, so they aren't checked.
 
+## Shell commands (experimental)
+
+There is no `fork()` in WebAssembly, so by default `%sh{}`, `|`, `!` and `$` fail with an
+error. Pass a `shell` and Kakoune hands each command to it instead, for example a Linux VM
+in the page such as [unkernel](https://unkernel.dev) (Linux compiled to WebAssembly):
+
+```ts
+import { KakouneEngine, shellFromExec, shellSupported } from "kakoune-wasm";
+import { createKernel } from "unkernel/web";
+
+if (shellSupported()) {
+  const vm = await createKernel();  // busybox, no distro download
+  const engine = await KakouneEngine.load({
+    kakrc: true,
+    shell: shellFromExec((file, args, opts) => vm.exec(file, args, opts)),
+  });
+}
+```
+
+A shell is any `({ cmd, params, env, input }) => Promise<{ stdout, stderr, status }>`:
+run `sh -c cmd sh ...params` with the `$kak_*` variables in `env` (`"name=value"`) and
+`input` on stdin.
+
+This loads a second build of Kakoune (`dist/wasm-shell/`) made with
+[JSPI](https://github.com/WebAssembly/js-promise-integration): `ShellManager::eval`
+awaits the host's Promise and the WebAssembly stack is suspended meanwhile, so the rest of
+Kakoune is unchanged. Consequences:
+
+- It needs `WebAssembly.Suspending` (`shellSupported()`): Chrome/Edge 137+, Firefox 153+,
+  Safari 27+, Node 24+.
+- Any call into Kakoune can now suspend (a key can run a hook that runs a shell), so the
+  engine queues calls and runs them in order. `session.exec()` and friends return Promises
+  that resolve once Kakoune handled them.
+- While a command runs, `engine.shellBusy` is true (`onShellBusy` reports changes). Keys are
+  queued, but a host editor shouldn't change its document meanwhile: `kakouneWasm()` makes the
+  CodeMirror editor read-only until it is done.
+- `checkKakrc(text, { shell })` runs `%sh{}` lines instead of commenting them out.
+- Plugins that talk back to Kakoune (`kak -p`, `$kak_command_fifo`) still can't: there is no
+  session socket. `ShellManager::spawn` isn't supported.
+
 ## How it works
 
 | Piece | What it does |
 | :--- | :--- |
-| `scripts/build-wasm.sh` | Clones `mawww/kakoune` at a pinned commit (`KAK_REV`), applies the patch, compiles with `em++ -fwasm-exceptions`, embeds the runtime at `/kak/share/kak`. |
+| `scripts/build-wasm.sh` | Clones `mawww/kakoune` at a pinned commit (`KAK_REV`), applies the patch, compiles with `em++ -fwasm-exceptions`, embeds the runtime at `/kak/share/kak`. Links twice: `src/wasm/` (no shell) and `src/wasm-shell/` (`-sJSPI`, only `shell_manager.cc` differs). |
 | `patches/kakoune-wasm.patch` | All upstream changes, each behind `#ifdef __EMSCRIPTEN__` (see below). |
 | `wasm/kakrc` | Replaces the stock kakrc, which needs `%sh{}` to find colorschemes and autoload scripts. |
 | `scripts/prerender-sh.py` | Runs the colorschemes' `%sh{}` palette templates at build time so they load without a shell. |
@@ -84,8 +124,9 @@ What the patch changes:
   which cannot unwind through C++ exceptions, and needs no threads or COOP/COEP headers.
 - **JSON UI I/O.** Output goes to `Module.onKakouneMessage` instead of fd 1; input is pushed
   with the exported `kak_send()` instead of being read from fd 0.
-- **No shell.** `ShellManager::eval/spawn` throw a normal Kakoune error, so `try %{...}` in
-  scripts behaves. The session socket server is disabled.
+- **Shell.** `ShellManager::eval/spawn` throw a normal Kakoune error, so `try %{...}` in
+  scripts behaves. In the shell build (`-DKAK_WASM_SHELL`), `eval` instead awaits
+  `Module.kakShell` through an `EM_ASYNC_JS` import. The session socket server is disabled.
 - **Embedding bridge** (`src/wasm_bridge.cc`, new). A `BridgeUI` client per session that
   forwards everything but `draw`, and a flush after each tick reporting buffer changes
   (via `compute_line_modifications`), selections and mode. Exports `kak_bridge_*`.
@@ -94,7 +135,8 @@ What the patch changes:
 ## Limitations
 
 - No `fork()`/`exec()`: `%sh{}`, `|`, `!`, `$`, `:grep`, `:make`, `:git`, `:doc` and LSP
-  integrations cannot work.
+  integrations cannot work, unless the host provides a shell (above); even then, nothing
+  that needs the session socket.
 - Browsers reserve some chords (`<c-w>`, `<c-t>`, `<c-n>`).
 - Single client: no `kak -c` / `:new`.
 

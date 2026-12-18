@@ -3,12 +3,11 @@
 #
 #   ./scripts/build-wasm.sh           # release build
 #   DEBUG=1 ./scripts/build-wasm.sh   # -O0 -g, assertions on
-#   KAK_WASM_SHELL=1 ./scripts/build-wasm.sh
-#       Experimental: shell commands (%sh{}, |, !, $) are handed to the host
-#       through Module.kakShell, using JSPI to wait for it. Output goes to
-#       src/wasm-shell/, and the exports that can run a shell return Promises.
 #
-# Output: src/wasm/kak.mjs + src/wasm/kak.wasm (an ES module factory, `createKakoune`).
+# Output, two ES module factories (`createKakoune`) from one compile:
+#   src/wasm/kak.{mjs,wasm}        no shell: %sh{}, |, ! and $ fail with an error
+#   src/wasm-shell/kak.{mjs,wasm}  shell commands go to the host (Module.kakShell),
+#                                  waited for with JSPI; exports return Promises
 set -euo pipefail
 
 KAK_REPO="${KAK_REPO:-https://github.com/mawww/kakoune.git}"
@@ -46,33 +45,29 @@ else
   OPT="-O2"; LINK_OPT="-O2"
 fi
 CXXFLAGS="-std=c++2b $OPT -fsized-deallocation -fwasm-exceptions -Wno-unused-parameter -Wno-sign-compare"
-SHELL_LINK=()
-if [ -n "${KAK_WASM_SHELL:-}" ]; then
-  CXXFLAGS="$CXXFLAGS -DKAK_WASM_SHELL"
-  BUILD_DIR="$APP_DIR/.build-shell"
-  OUT_DIR="$APP_DIR/src/wasm-shell"
-  # Every export that can reach ShellManager::eval (any key can run a hook).
-  SHELL_LINK=(-sJSPI
-    "-sJSPI_EXPORTS=main,kak_tick,kak_send,kak_bridge_open,kak_bridge_keys,kak_bridge_paste,kak_bridge_replace,kak_bridge_select,kak_bridge_exec,kak_bridge_resize,kak_bridge_close"
-    "-sDEFAULT_LIBRARY_FUNCS_TO_INCLUDE=\$UTF8ToString,\$stringToNewUTF8")
-fi
 KAK_VERSION="$(git -C "$SRC_DIR" describe --tags --always | sed s/^v//)-wasm"
 
-mkdir -p "$BUILD_DIR/obj" "$OUT_DIR"
+SHELL_OUT_DIR="$APP_DIR/src/wasm-shell"
+mkdir -p "$BUILD_DIR/obj" "$BUILD_DIR/obj-shell" "$OUT_DIR" "$SHELL_OUT_DIR"
 # Rebuild everything when flags change.
 if [ "$(cat "$BUILD_DIR/flags" 2>/dev/null)" != "$CXXFLAGS" ]; then
-  rm -f "$BUILD_DIR"/obj/*.o
+  rm -f "$BUILD_DIR"/obj/*.o "$BUILD_DIR"/obj-shell/*.o
   printf '%s' "$CXXFLAGS" > "$BUILD_DIR/flags"
 fi
 
 cat > "$BUILD_DIR/Makefile" <<EOF
 SRCS := \$(wildcard $SRC_DIR/src/*.cc)
 OBJS := \$(patsubst $SRC_DIR/src/%.cc,$BUILD_DIR/obj/%.o,\$(SRCS))
-all: \$(OBJS)
+# Only shell_manager.cc differs in the shell build.
+SHELL_OBJ := $BUILD_DIR/obj-shell/shell_manager.o
+all: \$(OBJS) \$(SHELL_OBJ)
 $BUILD_DIR/obj/%.o: $SRC_DIR/src/%.cc
 	@echo "  CXX \$(notdir \$<)"
 	@em++ $CXXFLAGS -MMD -c \$< -o \$@
--include \$(OBJS:.o=.d)
+\$(SHELL_OBJ): $SRC_DIR/src/shell_manager.cc
+	@echo "  CXX shell_manager.cc (shell)"
+	@em++ $CXXFLAGS -DKAK_WASM_SHELL -MMD -c \$< -o \$@
+-include \$(OBJS:.o=.d) \$(SHELL_OBJ:.o=.d)
 EOF
 make -s -C "$BUILD_DIR" -j"$JOBS"
 # Upstream's Makefile generates this translation unit the same way.
@@ -106,14 +101,24 @@ sed "s/@COLORSCHEMES@/$colorschemes/" "$APP_DIR/wasm/kakrc" > "$RUNTIME/kakrc"
 ) >> "$RUNTIME/kakrc"
 
 # 4. Link.
-em++ "$BUILD_DIR"/obj/*.o -o "$OUT_DIR/kak.mjs" \
-  $LINK_OPT -fwasm-exceptions \
-  -sMODULARIZE -sEXPORT_ES6 -sEXPORT_NAME=createKakoune \
-  -sINVOKE_RUN=0 -sEXIT_RUNTIME=0 -sALLOW_MEMORY_GROWTH -sSTACK_SIZE=1MB \
-  -sENVIRONMENT=web,worker,node \
-  -sEXPORTED_FUNCTIONS=_main,_malloc,_free,_kak_send,_kak_tick,_kak_exit_status,_kak_bridge_open,_kak_bridge_close,_kak_bridge_keys,_kak_bridge_paste,_kak_bridge_resize,_kak_bridge_replace,_kak_bridge_select,_kak_bridge_exec \
-  -sEXPORTED_RUNTIME_METHODS=callMain,ccall,FS,ENV,IDBFS,HEAP32,stringToNewUTF8 -lidbfs.js \
-  "${SHELL_LINK[@]}" \
+EXPORTS=main,kak_send,kak_tick,kak_exit_status,kak_bridge_open,kak_bridge_close,kak_bridge_keys,kak_bridge_paste,kak_bridge_resize,kak_bridge_replace,kak_bridge_select,kak_bridge_exec
+COMMON_LINK=(
+  $LINK_OPT -fwasm-exceptions
+  -sMODULARIZE -sEXPORT_ES6 -sEXPORT_NAME=createKakoune
+  -sINVOKE_RUN=0 -sEXIT_RUNTIME=0 -sALLOW_MEMORY_GROWTH -sSTACK_SIZE=1MB
+  -sENVIRONMENT=web,worker,node
+  "-sEXPORTED_FUNCTIONS=_malloc,_free,_${EXPORTS//,/,_}"
+  -sEXPORTED_RUNTIME_METHODS=callMain,ccall,FS,ENV,IDBFS,HEAP32,stringToNewUTF8 -lidbfs.js
   --embed-file "$RUNTIME@/kak/share/kak"
+)
+COMMON_OBJS=($(ls "$BUILD_DIR"/obj/*.o | grep -v '/shell_manager\.o$'))
 
-ls -lh "$OUT_DIR"/kak.*
+em++ "${COMMON_OBJS[@]}" "$BUILD_DIR/obj/shell_manager.o" -o "$OUT_DIR/kak.mjs" "${COMMON_LINK[@]}"
+
+# Any export can reach ShellManager::eval (any key can run a hook), so all of
+# them may suspend.
+em++ "${COMMON_OBJS[@]}" "$BUILD_DIR/obj-shell/shell_manager.o" -o "$SHELL_OUT_DIR/kak.mjs" "${COMMON_LINK[@]}" \
+  -sJSPI "-sJSPI_EXPORTS=$EXPORTS" \
+  '-sDEFAULT_LIBRARY_FUNCS_TO_INCLUDE=$UTF8ToString,$stringToNewUTF8'
+
+ls -lh "$OUT_DIR"/kak.* "$SHELL_OUT_DIR"/kak.*

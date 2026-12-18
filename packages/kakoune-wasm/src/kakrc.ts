@@ -7,7 +7,7 @@
 // commands that can't work here commented out, plus a report of why.
 
 import { KakouneEngine } from "./engine.js";
-import { HOME } from "./module.js";
+import { HOME, type KakouneShell } from "./module.js";
 
 /** Where the browser build reads the user kakrc from ($KAKOUNE_CONFIG_DIR/kakrc). */
 export const USER_KAKRC_PATH = `${HOME}/.config/kak/kakrc`;
@@ -164,6 +164,11 @@ const ERROR_FILE = "/tmp/kakrc-check-error";
 export interface CheckKakrcOptions {
   /** Engine to check in. Defaults to a fresh one with the bundled kakrc, discarded afterwards. */
   engine?: KakouneEngine;
+  /**
+   * Check with this shell (the default engine then uses it): %sh{} commands
+   * are run instead of being commented out.
+   */
+  shell?: KakouneShell;
 }
 
 /**
@@ -172,20 +177,21 @@ export interface CheckKakrcOptions {
  * default a throwaway engine is used and the host's editors are untouched.
  */
 export async function checkKakrc(text: string, options: CheckKakrcOptions = {}): Promise<KakrcReport> {
-  const engine = options.engine ?? await KakouneEngine.load({ kakrc: true, print: () => {}, printErr: () => {} });
+  const engine = options.engine ?? await KakouneEngine.load({ kakrc: true, shell: options.shell, print: () => {}, printErr: () => {} });
+  const hasShell = engine.hasShell;
   const { FS } = engine.module;
   const session = engine.open({ text: "", name: "*kakrc-check*", onEvent: () => {} });
   const units: KakrcUnitReport[] = [];
   try {
     for (const unit of splitKakrc(text)) {
-      if (SHELL.test(unit.text)) {
+      if (!hasShell && SHELL.test(unit.text)) {
         units.push({ ...unit, status: "needs-shell", error: "uses %sh{}, and there is no shell in the browser", warnings: [] });
         continue;
       }
       FS.writeFile(UNIT_FILE, unit.text + "\n");
       FS.writeFile(ERROR_FILE, "");
       // `source` keeps the command's own quoting intact, unlike wrapping it in %{...}.
-      session.exec(`try %{ source ${UNIT_FILE} } catch %{ echo -to-file ${ERROR_FILE} -- %val{error} }`);
+      await session.exec(`try %{ source ${UNIT_FILE} } catch %{ echo -to-file ${ERROR_FILE} -- %val{error} }`);
       const error = FS.readFile(ERROR_FILE, { encoding: "utf8" });
       if (error) {
         units.push({ ...unit, status: "failed", error: relocate(error, unit.startLine), warnings: [] });

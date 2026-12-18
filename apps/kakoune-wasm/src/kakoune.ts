@@ -8,15 +8,11 @@
 // and its main loop body is exported as `kak_tick()`, which we call after
 // each input and whenever Kakoune's next timer is due.
 
-import { HOME, loadKakouneModule, type KakouneModule } from "kakoune-wasm";
+import { HOME, loadKakouneModule, type KakouneModule, type KakouneShell } from "kakoune-wasm";
 
 export type RpcMessage = { jsonrpc: "2.0"; method: string; params: unknown[] };
 
 export { HOME };
-
-/** What the shell build hands the host for each %sh{}, |, ! and $. */
-export interface ShellRequest { cmd: string; params: string[]; env: string[]; input: string }
-export interface ShellResult { stdout: string; stderr: string; status: number }
 
 export interface KakouneOptions {
   onMessage(message: RpcMessage): void;
@@ -25,11 +21,8 @@ export interface KakouneOptions {
   seedFiles?: Record<string, string>;
   /** Command line arguments after `-ui json`. */
   args?: string[];
-  /**
-   * Experimental: run shell commands on the host. Needs the JSPI shell build
-   * (`factory`), whose exports may suspend and return Promises.
-   */
-  shell?: { factory: (moduleArg: object) => Promise<unknown>; run(request: ShellRequest): Promise<ShellResult> };
+  /** Run %sh{}, |, ! and $ with this (loads the JSPI build, whose exports may suspend). */
+  shell?: KakouneShell;
 }
 
 type AsyncExports = {
@@ -48,8 +41,8 @@ export class Kakoune {
 
   static async start(opts: KakouneOptions): Promise<Kakoune> {
     let kak: Kakoune | undefined;
-    const mod = await loadKakouneModule(opts.shell ? { factory: opts.shell.factory } : {}) as KakouneModule & AsyncExports;
-    if (opts.shell) Object.assign(mod, { kakShell: opts.shell.run });
+    const mod = await loadKakouneModule({ shell: !!opts.shell }) as KakouneModule & AsyncExports;
+    mod.kakShell = opts.shell;
     mod.onKakouneMessage = (text: string) => {
       // One call per message, but be lenient about batching.
       for (const line of text.split("\n")) if (line) kak?.opts.onMessage(JSON.parse(line) as RpcMessage);

@@ -3,5 +3,5 @@
 dist/
 src/wasm/kak.mjs
 src/wasm/kak.wasm
-src/wasm-shell/
-.build-shell/
+src/wasm-shell/kak.mjs
+src/wasm-shell/kak.wasm

@@ -4,8 +4,13 @@
 // keys (and its own edits/selections), Kakoune reports back buffer changes,
 // selections, mode and UI messages (status line, menus, info boxes). Like
 // separate `kak -c` clients, sessions share registers, options and hooks.
+//
+// With a shell (`KakouneEngine.load({ shell })`), Kakoune runs on the JSPI
+// build: a call into it can suspend while a shell command runs, so calls are
+// queued and run one at a time, in order, and the host's editors should not
+// change the document until the shell is done (see `onShellBusy`).
 
-import { loadKakouneModule, withCString, type KakouneModule, type LoadOptions } from "./module.js";
+import { loadKakouneModule, type KakouneModule, type KakouneShell, type LoadOptions } from "./module.js";
 
 /** A Kakoune color: "default", a named terminal color, "#rrggbb" or "rgba:rrggbbaa". */
 export type KakouneColor = string;
@@ -38,7 +43,7 @@ export interface KakouneSessionEvent {
   exit?: number;
 }
 
-export interface EngineOptions extends LoadOptions {
+export interface EngineOptions extends Omit<LoadOptions, "shell"> {
   /** Source the bundled kakrc (colorschemes, filetypes, ...). Default false. */
   kakrc?: boolean;
   /** Kakoune commands run once at start up, e.g. "set-option global tabstop 4". */
@@ -49,6 +54,11 @@ export interface EngineOptions extends LoadOptions {
    * kakrc into one that works here.
    */
   userKakrc?: string;
+  /**
+   * Run %sh{}, |, ! and $ with this (e.g. {@link shellFromExec} over a Linux
+   * VM). Uses the JSPI build, so check {@link shellSupported} first.
+   */
+  shell?: KakouneShell;
 }
 
 export interface SessionOptions {
@@ -61,21 +71,57 @@ export interface SessionOptions {
   onEvent: (event: KakouneSessionEvent) => void;
 }
 
+type MaybePromise<T> = T | Promise<T>;
+
+/**
+ * Call `fn` with malloc'ed UTF-8 copies of `strs`, freed once it is done:
+ * after the Promise settles on the shell build, where the call can suspend.
+ */
+function withCStrings<T>(mod: KakouneModule, strs: string[], fn: (...ptrs: number[]) => MaybePromise<T>): MaybePromise<T> {
+  const ptrs = strs.map((s) => mod.stringToNewUTF8(s));
+  const free = () => ptrs.forEach((p) => mod._free(p));
+  let result: MaybePromise<T>;
+  try {
+    result = fn(...ptrs);
+  } catch (e) {
+    free();
+    throw e;
+  }
+  if (result instanceof Promise) return result.finally(free);
+  free();
+  return result;
+}
+
 export class KakouneEngine {
   private readonly sessions = new Map<number, KakouneSession>();
   private tickQueued = false;
   private disposed = false;
   private timer: ReturnType<typeof setTimeout> | undefined;
+  /** The last queued call, while calls are pending (shell build only). */
+  private tail: Promise<unknown> | null = null;
+  /** A session whose open call is running (its id isn't known yet). */
+  private opening: KakouneSession | null = null;
+  private shellCalls = 0;
+  private readonly busyListeners = new Set<(busy: boolean) => void>();
 
-  private constructor(readonly module: KakouneModule) {
+  private constructor(readonly module: KakouneModule, readonly hasShell: boolean) {
     module.onKakouneBridgeEvent = (id, json) => {
-      this.sessions.get(id)?.dispatch(JSON.parse(json) as KakouneSessionEvent);
+      let session = this.sessions.get(id);
+      if (!session && this.opening) {
+        // Events while the session's open call is still suspended.
+        session = this.opening;
+        this.register(session, id);
+      }
+      session?.dispatch(JSON.parse(json) as KakouneSessionEvent);
     };
   }
 
   /** Load the WebAssembly module and start a headless Kakoune server. */
   static async load(options: EngineOptions = {}): Promise<KakouneEngine> {
-    const mod = await loadKakouneModule(options);
+    const { shell, ...loadOptions } = options;
+    const mod = await loadKakouneModule({ ...loadOptions, shell: !!shell });
+    const engine = new KakouneEngine(mod, !!shell);
+    if (shell) mod.kakShell = (request) => engine.runShell(shell, request);
     const configDir = `${mod.ENV.HOME ?? "/home/web_user"}/.config/kak`;
     mod.FS.mkdirTree(configDir);
     if (options.userKakrc !== undefined) mod.FS.writeFile(`${configDir}/kakrc`, options.userKakrc);
@@ -83,30 +129,83 @@ export class KakouneEngine {
     if (!options.kakrc) args.push("-n");
     // Inline completion menus would be drawn by the host; keep them to prompts by default.
     args.push("-E", ["set-option global autocomplete prompt", options.config ?? ""].join("\n"));
-    const status = mod.callMain(args);
+    // A Promise on the shell build when the kakrc ran a shell command.
+    const status = await (mod.callMain(args) as MaybePromise<number>);
     if (status !== 0) throw new Error(`Kakoune failed to start (status ${status})`);
-    return new KakouneEngine(mod);
+    return engine;
   }
 
   /** Open a new session (Kakoune client + buffer). */
   open(options: SessionOptions): KakouneSession {
-    const mod = this.module;
+    const session = new KakouneSession(this, options.onEvent);
     // Kakoune's last line always ends with "\n"; the host document's does not
     // (a host doc "a\n" has two lines, "a" and ""), so one is always added.
     const text = options.text + "\n";
-    const id = withCString(mod, options.name ?? "", (name) =>
-      withCString(mod, text, (content) =>
-        mod._kak_bridge_open(name, content, options.rows ?? 24, options.cols ?? 80)));
-    if (id < 0) throw new Error("Kakoune could not open a session");
-    const session = new KakouneSession(this, id, options.onEvent);
-    this.sessions.set(id, session);
-    this.scheduleTick();
+    const opened = this.run((m) => withCStrings(m, [options.name ?? "", text], (name, content) => {
+      this.opening = session;
+      return m._kak_bridge_open(name, content, options.rows ?? 24, options.cols ?? 80) as MaybePromise<number>;
+    }));
+    const done = (id: number | undefined) => {
+      this.opening = null;
+      if (id === undefined) return; // disposed
+      if (id < 0) throw new Error("Kakoune could not open a session");
+      if (session.id < 0) this.register(session, id);
+      this.scheduleTick();
+    };
+    if (opened instanceof Promise) void opened.then(done);
+    else done(opened);
     return session;
+  }
+
+  /** Whether a shell command is running (shell build). */
+  get shellBusy(): boolean {
+    return this.shellCalls > 0;
+  }
+
+  /**
+   * Called with true when a shell command starts and false when it is done.
+   * While busy, Kakoune can't take edits: keys are queued, but a host editor
+   * should not change its document (its positions would be stale).
+   */
+  onShellBusy(listener: (busy: boolean) => void): () => void {
+    this.busyListeners.add(listener);
+    return () => this.busyListeners.delete(listener);
+  }
+
+  /**
+   * Close every session and stop running Kakoune's main loop. The engine
+   * can't be used afterwards (the WebAssembly memory is freed once unreferenced).
+   */
+  dispose() {
+    for (const session of [...this.sessions.values()]) session.close();
+    const stop = () => {
+      this.disposed = true;
+      clearTimeout(this.timer);
+    };
+    if (this.tail) void this.tail.then(stop);
+    else stop();
   }
 
   /** @internal */
   forget(id: number) {
     this.sessions.delete(id);
+  }
+
+  /**
+   * @internal Run `fn` now, or after the pending calls if one is suspended
+   * (shell build). Returns its result, or a Promise of it.
+   */
+  run<T>(fn: (mod: KakouneModule) => MaybePromise<T>): MaybePromise<T | undefined> {
+    if (this.disposed) return undefined;
+    const call = () => (this.disposed ? undefined : fn(this.module));
+    if (!this.tail) {
+      const result = call();
+      if (result instanceof Promise) this.track(result);
+      return result;
+    }
+    const result = this.tail.then(call);
+    this.track(result);
+    return result;
   }
 
   /**
@@ -119,31 +218,48 @@ export class KakouneEngine {
     queueMicrotask(this.tick);
   }
 
-  /**
-   * Close every session and stop running Kakoune's main loop. The engine
-   * can't be used afterwards (the WebAssembly memory is freed once unreferenced).
-   */
-  dispose() {
-    for (const session of [...this.sessions.values()]) session.close();
-    this.disposed = true;
-    clearTimeout(this.timer);
+  private register(session: KakouneSession, id: number) {
+    session.id = id;
+    this.sessions.set(id, session);
+  }
+
+  private track(promise: Promise<unknown>) {
+    const tail = promise.then(() => {}, (e: unknown) => console.error("[kakoune]", e));
+    this.tail = tail;
+    void tail.then(() => {
+      if (this.tail === tail) this.tail = null;
+    });
+  }
+
+  private async runShell(shell: KakouneShell, request: Parameters<KakouneShell>[0]) {
+    if (this.shellCalls++ === 0) this.busyListeners.forEach((l) => l(true));
+    try {
+      return await shell(request);
+    } finally {
+      if (--this.shellCalls === 0) this.busyListeners.forEach((l) => l(false));
+    }
   }
 
   private tick = () => {
     this.tickQueued = false;
-    clearTimeout(this.timer);
-    if (this.disposed) return;
-    const next = this.module._kak_tick();
-    // Wake up for Kakoune's own timers (idle hooks, autoinfo delay, ...).
-    if (next >= 0) this.timer = setTimeout(this.tick, Math.max(next, 1));
+    const after = (next: number | undefined) => {
+      clearTimeout(this.timer);
+      // Wake up for Kakoune's own timers (idle hooks, autoinfo delay, ...).
+      if (next !== undefined && next >= 0 && !this.disposed) this.timer = setTimeout(this.tick, Math.max(next, 1));
+    };
+    const next = this.run((m) => m._kak_tick() as MaybePromise<number>);
+    if (next instanceof Promise) void next.then(after);
+    else after(next);
   };
 }
 
 export class KakouneSession {
   private closed = false;
+  /** Kakoune's id for this session; -1 until its open call is done (shell build). */
+  id = -1;
 
   /** @internal */
-  constructor(private readonly engine: KakouneEngine, readonly id: number, private readonly onEvent: (event: KakouneSessionEvent) => void) {}
+  constructor(private readonly engine: KakouneEngine, private readonly onEvent: (event: KakouneSessionEvent) => void) {}
 
   /** @internal */
   dispatch(event: KakouneSessionEvent) {
@@ -156,54 +272,58 @@ export class KakouneSession {
     return this.closed;
   }
 
-  private call(fn: (mod: KakouneModule) => void) {
-    if (this.closed) return;
-    fn(this.engine.module);
+  /** Resolves once Kakoune has handled the call (right away without a shell). */
+  private call(fn: (mod: KakouneModule) => MaybePromise<unknown>): Promise<void> {
+    if (this.closed) return Promise.resolve();
+    const result = this.engine.run(fn);
     this.engine.scheduleTick();
+    return Promise.resolve(result).then(() => {});
   }
 
   /** Send keys in Kakoune notation: "x", "<a-s>", "<c-r>", "<lt>", "<ret>"... */
-  keys(...keys: string[]) {
-    this.call((m) => withCString(m, keys.join(""), (p) => m._kak_bridge_keys(this.id, p)));
+  keys(...keys: string[]): Promise<void> {
+    return this.call((m) => withCStrings(m, [keys.join("")], (p) => m._kak_bridge_keys(this.id, p)));
   }
 
   /** Paste text the way a terminal would (bracketed paste). */
-  paste(text: string) {
-    this.call((m) => withCString(m, text, (p) => m._kak_bridge_paste(this.id, p)));
+  paste(text: string): Promise<void> {
+    return this.call((m) => withCStrings(m, [text], (p) => m._kak_bridge_paste(this.id, p)));
   }
 
-  resize(rows: number, cols: number) {
-    this.call((m) => m._kak_bridge_resize(this.id, rows, cols));
+  resize(rows: number, cols: number): Promise<void> {
+    return this.call((m) => m._kak_bridge_resize(this.id, rows, cols));
   }
 
   /** Apply an edit the host already made to its own document (end exclusive). */
-  replace(fromLine: number, fromCol: number, toLine: number, toCol: number, text: string) {
-    this.call((m) => withCString(m, text, (p) => m._kak_bridge_replace(this.id, fromLine, fromCol, toLine, toCol, p)));
+  replace(fromLine: number, fromCol: number, toLine: number, toCol: number, text: string): Promise<void> {
+    return this.call((m) => withCStrings(m, [text], (p) => m._kak_bridge_replace(this.id, fromLine, fromCol, toLine, toCol, p)));
   }
 
   /** Replace Kakoune's selections (inclusive ranges). */
-  select(ranges: KakouneRange[], main = 0) {
-    if (ranges.length === 0) return;
-    this.call((m) => {
+  select(ranges: KakouneRange[], main = 0): Promise<void> {
+    if (ranges.length === 0) return Promise.resolve();
+    return this.call((m) => {
       const ptr = m._malloc(ranges.length * 16);
-      try {
-        m.HEAP32.set(ranges.flat(), ptr >> 2);
-        m._kak_bridge_select(this.id, ptr, ranges.length, main);
-      } finally {
-        m._free(ptr);
-      }
+      m.HEAP32.set(ranges.flat(), ptr >> 2);
+      const result = m._kak_bridge_select(this.id, ptr, ranges.length, main) as MaybePromise<void>;
+      if (result instanceof Promise) return result.finally(() => m._free(ptr));
+      m._free(ptr);
+      return result;
     });
   }
 
-  /** Execute Kakoune commands in this session's context. */
-  exec(command: string) {
-    this.call((m) => withCString(m, command, (p) => m._kak_bridge_exec(this.id, p)));
+  /** Execute Kakoune commands in this session's context. Resolves once they ran. */
+  exec(command: string): Promise<void> {
+    return this.call((m) => withCStrings(m, [command], (p) => m._kak_bridge_exec(this.id, p)));
   }
 
   close() {
     if (this.closed) return;
     this.closed = true;
-    this.engine.module._kak_bridge_close(this.id);
-    this.engine.forget(this.id);
+    void this.engine.run((m) => {
+      const result = m._kak_bridge_close(this.id) as MaybePromise<void>;
+      this.engine.forget(this.id);
+      return result;
+    });
   }
 }

@@ -133,6 +133,9 @@ importers:
       kakoune-wasm:
         specifier: workspace:*
         version: link:../../packages/kakoune-wasm
+      unkernel:
+        specifier: 0.3.0-261211-8c60aa6
+        version: 0.3.0-261211-8c60aa6
     devDependencies:
       '@types/codemirror':
         specifier: ^5.60.18
