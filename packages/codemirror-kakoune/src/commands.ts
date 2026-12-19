@@ -1,7 +1,7 @@
 import { EditorSelection, type SelectionRange } from "@codemirror/state";
 import { redo, undo, isolateHistory } from "@codemirror/commands";
 import { EditorView } from "@codemirror/view";
-import type { KakouneBinding } from "./keys";
+import type { KakouneBinding } from "./keys.js";
 import {
   enterInsert,
   enterInsertLineEnd,
@@ -28,7 +28,7 @@ import {
   addEmptyLineAbove,
   ensureForwardDirection
 } from "kakoune-core-js";
-import { withAdapter } from "./adapter";
+import { withAdapter } from "./adapter.js";
 import { getSearchQuery, SearchQuery, findNext, findPrevious, setSearchQuery } from "@codemirror/search";
 import {
   kakouneStateField,
@@ -59,7 +59,7 @@ import {
   type KakouneJumpEntry,
   type KakouneJumpState,
   type KakouneMode
-} from "./state";
+} from "./state.js";
 
 function snapshotJumpEntry(selection: EditorView["state"]["selection"]): KakouneJumpEntry {
   return {

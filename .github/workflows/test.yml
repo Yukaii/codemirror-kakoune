@@ -53,6 +53,9 @@ jobs:
           python3 scripts/wasm-licenses.py --check-package
           pnpm --filter kakoune-wasm-app build
 
+      - name: Import the built packages from Node ESM
+        run: pnpm test:dist
+
       - name: Check JSR
         run: pnpm check:jsr
 

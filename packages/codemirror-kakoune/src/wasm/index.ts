@@ -42,11 +42,11 @@ import {
   type KakouneSessionEvent,
   type KakouneUIMessage,
 } from "kakoune-wasm";
-import { charAfter, kakouneToSelection, lineChangesToSpecs, selectionToKakoune, toCoord } from "./sync";
-import { KakouneUI, type KakouneStatus } from "./ui";
+import { charAfter, kakouneToSelection, lineChangesToSpecs, selectionToKakoune, toCoord } from "./sync.js";
+import { KakouneUI, type KakouneStatus } from "./ui.js";
 
 export { KakouneEngine, type EngineOptions, type KakouneSelections, type KakouneShell } from "kakoune-wasm";
-export type { KakouneStatus } from "./ui";
+export type { KakouneStatus } from "./ui.js";
 
 export interface KakouneWasmOptions {
   /** A loaded engine (`await KakouneEngine.load()`); one engine can serve many editors. */

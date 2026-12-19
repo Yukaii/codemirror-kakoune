@@ -29,11 +29,11 @@ import {
   selectionSignature,
   selectionToKakoune,
   type CmPos,
-} from "./sync";
-import { KakouneCm5UI, type KakouneStatus } from "./ui";
+} from "./sync.js";
+import { KakouneCm5UI, type KakouneStatus } from "./ui.js";
 
 export { KakouneEngine, type EngineOptions, type KakouneSelections, type KakouneShell } from "kakoune-wasm";
-export type { KakouneStatus } from "./ui";
+export type { KakouneStatus } from "./ui.js";
 
 export interface KakouneWasmCm5Options {
   /** A loaded engine (`await KakouneEngine.load()`); one engine can serve many editors. */

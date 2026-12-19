@@ -1,1 +1,1 @@
-export type { EditorHost } from "./types";
+export type { EditorHost } from "./types.js";

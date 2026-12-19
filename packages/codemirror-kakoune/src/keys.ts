@@ -12,8 +12,8 @@ import {
   kakouneExecuteCommandFacet,
   type KakouneMode,
   type WhichKeyItem
-} from "./state";
-import { handlePipePromptKey } from "./commands";
+} from "./state.js";
+import { handlePipePromptKey } from "./commands.js";
 
 /** A single key binding mapping a key sequence to a command. */
 export interface KakouneBinding {

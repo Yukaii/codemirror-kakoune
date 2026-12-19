@@ -5,8 +5,8 @@ export type {
   WhichKeyItem,
   KakouneBinding,
   EditorHost
-} from "./types";
-export { isEmptyRange, rangeFrom, rangeTo } from "./types";
+} from "./types.js";
+export { isEmptyRange, rangeFrom, rangeTo } from "./types.js";
 export {
   clamp,
   isWordChar,
@@ -17,9 +17,9 @@ export {
   moveWordBackwardRange,
   moveWordEndRange,
   lineColumnPos
-} from "./document";
-export { KakouneKeyProcessor } from "./processor";
-export { normalizeKeyStroke, normalizeCm5Key, normalizeCm5Keys } from "./normalize";
+} from "./document.js";
+export { KakouneKeyProcessor } from "./processor.js";
+export { normalizeKeyStroke, normalizeCm5Key, normalizeCm5Keys } from "./normalize.js";
 export {
   portableCommands,
   setMode,
@@ -71,16 +71,16 @@ export {
   openLineBelow,
   openLineAbove,
   changeSelection
-} from "./commands";
+} from "./commands.js";
 export {
   KakounePromptController,
   selectRegexMatches,
   splitSelectionsByRegex,
   type KakounePromptKind,
   type KakounePromptState
-} from "./prompt";
+} from "./prompt.js";
 export {
   parseKakrc,
   tokenizeKakrcKeys,
   type KakrcConfig
-} from "./kakrc";
+} from "./kakrc.js";

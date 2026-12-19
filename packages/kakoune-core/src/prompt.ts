@@ -1,5 +1,5 @@
-import type { EditorHost, SelectionRange } from "./types";
-import { rangeFrom, rangeTo } from "./types";
+import type { EditorHost, SelectionRange } from "./types.js";
+import { rangeFrom, rangeTo } from "./types.js";
 
 export type KakounePromptKind = "select" | "split";
 
