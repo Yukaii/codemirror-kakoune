@@ -82,6 +82,28 @@ const handle = kakouneWasm(editor, { engine });
   engine gets one (`KakouneEngine.load({ shell })`). The editor refuses host edits and
   selections while a shell command runs.
 
+### Fitting it into your app's UI
+
+The status line can live outside the editor; the prompt menu, completion menu and
+info boxes always stay in the editor.
+
+```typescript
+// Move the built-in status line into your own status bar.
+kakouneWasm(editor, { engine, statusParent: document.querySelector("#status-bar")! });
+
+// Or draw it yourself: `left` / `right` are elements styled with Kakoune's faces.
+kakouneWasm(editor, {
+  engine,
+  renderStatus: ({ left, right }) => myStatusBar.replaceChildren(left, right),
+  onModeChange: (mode) => (modeBadge.textContent = mode),
+  // Kakoune's own selections. `editor.listSelections()` may differ: CodeMirror 5
+  // merges touching ranges (the editor turns `selectionsMayTouch` on to avoid it).
+  onSelectionChange: ({ ranges, main }) => (selCount.textContent = `${ranges.length} sels`)
+});
+```
+
+`handle.mode` and `handle.selections` give the current values at any time.
+
 ---
 
 ## Key Features

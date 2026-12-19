@@ -16,6 +16,7 @@ import {
   charKey,
   keyFromEvent,
   type KakouneEngine,
+  type KakouneSelections,
   type KakouneSession,
   type KakouneSessionEvent,
   type KakouneUIMessage,
@@ -29,9 +30,10 @@ import {
   selectionToKakoune,
   type CmPos,
 } from "./sync";
-import { KakouneCm5UI } from "./ui";
+import { KakouneCm5UI, type KakouneStatus } from "./ui";
 
-export { KakouneEngine, type EngineOptions, type KakouneShell } from "kakoune-wasm";
+export { KakouneEngine, type EngineOptions, type KakouneSelections, type KakouneShell } from "kakoune-wasm";
+export type { KakouneStatus } from "./ui";
 
 export interface KakouneWasmCm5Options {
   /** A loaded engine (`await KakouneEngine.load()`); one engine can serve many editors. */
@@ -43,10 +45,29 @@ export interface KakouneWasmCm5Options {
   bufferName?: string;
   /** Show Kakoune's status line, prompt, menus and info boxes. Default true. */
   statusLine?: boolean;
+  /**
+   * Mount the status line in this element (e.g. the app's own status bar)
+   * instead of at the bottom of the editor. The prompt completion menu,
+   * insert-mode menu and info boxes stay in the editor.
+   */
+  statusParent?: HTMLElement;
+  /**
+   * Draw the status line yourself. When set, the built-in status line is not
+   * created (and `statusParent` is ignored); `left` and `right` are ready-made
+   * elements styled with Kakoune's faces, which can be appended as they are.
+   * Menus and info boxes are still drawn. Needs `statusLine` to be true.
+   */
+  renderStatus?: (status: KakouneStatus, cm: CodeMirror.Editor) => void;
   /** Receives every UI message (draw_status, menu_show, info_show...). */
   onUIMessage?: (message: KakouneUIMessage, cm: CodeMirror.Editor) => void;
   /** Called when Kakoune's input mode changes ("normal", "insert", "prompt"...). */
   onModeChange?: (mode: string, cm: CodeMirror.Editor) => void;
+  /**
+   * Called when Kakoune's selections change. Use this (or `handle.selections`)
+   * rather than `cm.listSelections()` to count selections: by default CodeMirror 5
+   * merges selections that touch, which Kakoune keeps apart.
+   */
+  onSelectionChange?: (selections: KakouneSelections, cm: CodeMirror.Editor) => void;
 }
 
 export interface KakouneWasmCm5Handle {
@@ -54,6 +75,11 @@ export interface KakouneWasmCm5Handle {
   readonly session: KakouneSession | null;
   /** Kakoune's current input mode ("normal", "insert", "prompt"...). */
   readonly mode: string;
+  /**
+   * Kakoune's latest selections (inclusive [anchorLine, anchorCol, cursorLine, cursorCol]
+   * ranges, the same 0-based lines and UTF-16 columns as CodeMirror 5) and the main index.
+   */
+  readonly selections: KakouneSelections;
   /** True while a shell command (%sh{}, |, !, $) runs and Kakoune is suspended. */
   readonly shellBusy: boolean;
   /** Detach listeners, remove UI/marks, restore keyMap, and close the Kakoune session. */
@@ -92,7 +118,14 @@ const BASE_CSS = `
   white-space: pre;
   line-height: 1.4;
 }
-.cm-kakoune-wasm .cm-kakoune-status {
+.cm-kakoune-status.cm-kakoune-status-detached {
+  font-family: monospace;
+  white-space: pre;
+  line-height: 1.4;
+  min-width: 0;
+}
+.cm-kakoune-wasm .cm-kakoune-status,
+.cm-kakoune-status.cm-kakoune-status-detached {
   display: flex;
   justify-content: space-between;
   gap: 1ch;
@@ -100,8 +133,11 @@ const BASE_CSS = `
   overflow: hidden;
 }
 .cm-kakoune-wasm .cm-kakoune-status-left,
-.cm-kakoune-wasm .cm-kakoune-status-right { overflow: hidden; text-overflow: ellipsis; }
-.cm-kakoune-wasm .cm-kakoune-status-right { flex-shrink: 0; }
+.cm-kakoune-wasm .cm-kakoune-status-right,
+.cm-kakoune-status-detached .cm-kakoune-status-left,
+.cm-kakoune-status-detached .cm-kakoune-status-right { overflow: hidden; text-overflow: ellipsis; }
+.cm-kakoune-wasm .cm-kakoune-status-right,
+.cm-kakoune-status-detached .cm-kakoune-status-right { flex-shrink: 0; }
 /* Rows are capped at 10 in KakouneCm5UI.renderPromptMenu, so no CSS max-height. */
 .cm-kakoune-wasm .cm-kakoune-prompt-menu { display: grid; padding: 0 0.5ch; }
 .cm-kakoune-wasm .cm-kakoune-prompt-menu[hidden],
@@ -163,6 +199,16 @@ export function kakouneWasm(cm: CodeMirror.Editor, options: KakouneWasmCm5Option
   const inputField = cm.getInputField();
   wrapper.classList.add("cm-kakoune-wasm");
 
+  // Kakoune keeps adjacent selections (`s.` gives one per character) apart;
+  // CodeMirror 5 merges touching ranges unless this option is on.
+  let originalSelectionsMayTouch: boolean | undefined;
+  try {
+    originalSelectionsMayTouch = !!cm.getOption("selectionsMayTouch");
+    if (!originalSelectionsMayTouch) cm.setOption("selectionsMayTouch", true);
+  } catch {
+    originalSelectionsMayTouch = undefined;
+  }
+
   let originalKeyMap: string | undefined;
   try {
     const currentKeyMap = cm.getOption("keyMap");
@@ -174,10 +220,17 @@ export function kakouneWasm(cm: CodeMirror.Editor, options: KakouneWasmCm5Option
     // Ignore if getOption/setOption is unavailable
   }
 
-  const ui = options.statusLine !== false ? new KakouneCm5UI(cm) : null;
+  const renderStatus = options.renderStatus;
+  const ui = options.statusLine !== false
+    ? new KakouneCm5UI(cm, {
+      statusParent: options.statusParent,
+      renderStatus: renderStatus && ((status) => renderStatus(status, cm)),
+    })
+    : null;
 
   let session: KakouneSession | null = null;
   let mode = "normal";
+  let selections: KakouneSelections = { main: 0, ranges: [[0, 0, 0, 0]] };
   let shellBusy = false;
   let syncing = false;
   let destroyed = false;
@@ -300,6 +353,8 @@ export function kakouneWasm(cm: CodeMirror.Editor, options: KakouneWasmCm5Option
           if (mainRange) cm.scrollIntoView(mainRange.head);
           const current = doc.listSelections();
           lastMirroredSig = selectionSignature(selectionToKakoune(doc, current), converted.mainIndex);
+          selections = e.selections;
+          options.onSelectionChange?.(selections, cm);
         }
         if (e.mode) {
           setModeAttrs(e.mode);
@@ -434,6 +489,9 @@ export function kakouneWasm(cm: CodeMirror.Editor, options: KakouneWasmCm5Option
     get mode() {
       return mode;
     },
+    get selections() {
+      return selections;
+    },
     get shellBusy() {
       return shellBusy;
     },
@@ -458,6 +516,13 @@ export function kakouneWasm(cm: CodeMirror.Editor, options: KakouneWasmCm5Option
       delete wrapper.dataset.kakouneMode;
       delete wrapper.dataset.kakouneWasmMode;
       wrapper.removeAttribute("data-kakoune-shell-busy");
+      if (originalSelectionsMayTouch === false) {
+        try {
+          cm.setOption("selectionsMayTouch", false);
+        } catch {
+          // Ignore if setOption is unavailable
+        }
+      }
       if (originalKeyMap !== undefined) {
         try {
           cm.setOption("keyMap", originalKeyMap);
