@@ -3,7 +3,7 @@
 // rendered by CodeMirror 5.
 
 import type CodeMirror from "codemirror";
-import { faceStyle, type KakouneFace, type KakouneLine, type KakouneUIMessage } from "kakoune-wasm";
+import { faceStyle, KAKOUNE_SURFACE_COLORS, type KakouneFace, type KakouneLine, type KakouneUIMessage } from "kakoune-wasm";
 
 interface Coord { line: number; column: number }
 interface MenuState { items: KakouneLine[]; anchor: Coord; fg: KakouneFace; bg: KakouneFace; style: string; selected: number }
@@ -40,6 +40,19 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls: string): HTMLEle
   e.className = cls;
   return e;
 }
+
+/** Width of `1ch` in `parent`'s own font, or `fallback` when it can't be measured. */
+function chWidth(parent: HTMLElement, fallback: number): number {
+  const probe = document.createElement("span");
+  probe.style.cssText = "position:absolute;visibility:hidden;width:100ch;height:0;padding:0;border:0";
+  parent.append(probe);
+  const width = probe.getBoundingClientRect().width / 100;
+  probe.remove();
+  return width > 0 ? width : fallback;
+}
+
+/** Style of a UI surface (status line, menu, info box): its default colors can be themed from CSS. */
+const surfaceStyle = (face: KakouneFace) => faceStyle(face, undefined, KAKOUNE_SURFACE_COLORS);
 
 export class KakouneCm5UI {
   readonly dom = el("div", "cm-kakoune-panel");
@@ -141,7 +154,7 @@ export class KakouneCm5UI {
       this.renderStatus({ left, right, prompt, content, cursorPos, modeLine, face });
       return;
     }
-    Object.assign(this.status.style, faceStyle(face));
+    Object.assign(this.status.style, surfaceStyle(face));
     this.status.replaceChildren(left, right);
     this.syncBottomReserve();
   }
@@ -168,12 +181,14 @@ export class KakouneCm5UI {
   /** Prompt/search completions: a grid of candidates above the status line. */
   private renderPromptMenu(m: MenuState) {
     const width = Math.max(...m.items.map(textLength)) + 2;
-    const cols = Math.max(1, Math.floor(this.wrapper.clientWidth / (this.charWidth() * width)));
+    // The menu's own font may differ from the editor's: measure its `ch`.
+    const ch = chWidth(this.promptMenu, this.charWidth());
+    const cols = Math.max(1, Math.floor(this.wrapper.clientWidth / (ch * width)));
     const rows = Math.min(10, Math.ceil(m.items.length / cols));
     const selRow = m.selected < 0 ? 0 : Math.floor(m.selected / cols);
     const first = Math.max(0, selRow - rows + 1);
     this.promptMenu.style.gridTemplateColumns = `repeat(${cols}, ${width}ch)`;
-    Object.assign(this.promptMenu.style, faceStyle(m.bg));
+    Object.assign(this.promptMenu.style, surfaceStyle(m.bg));
     this.promptMenu.replaceChildren();
     for (let i = first * cols; i < Math.min(m.items.length, (first + rows) * cols); i++) {
       const face = i === m.selected ? m.fg : m.bg;
@@ -187,7 +202,7 @@ export class KakouneCm5UI {
   private renderInlineMenu(m: MenuState) {
     const height = Math.min(10, m.items.length);
     const start = Math.max(0, Math.min(m.selected - height + 1, m.items.length - height));
-    Object.assign(this.floatingMenu.style, faceStyle(m.bg));
+    Object.assign(this.floatingMenu.style, surfaceStyle(m.bg));
     this.floatingMenu.replaceChildren();
     for (let i = start; i < start + height; i++) {
       const face = i === m.selected ? m.fg : m.bg;
@@ -204,14 +219,16 @@ export class KakouneCm5UI {
     if (!info) return;
     this.info.className = `cm-kakoune-info cm-kakoune-info-${info.style}`;
     this.info.replaceChildren();
-    Object.assign(this.info.style, faceStyle(info.face), { left: "", right: "", top: "", bottom: "" });
+    Object.assign(this.info.style, surfaceStyle(info.face), { left: "", right: "", top: "", bottom: "" });
     if (textLength(info.title)) this.info.append(this.line(info.title, info.face, "cm-kakoune-info-title"));
     for (const l of info.content) this.info.append(this.line(l, info.face));
 
     if (info.style === "prompt" || info.style === "modal") {
       // Like the terminal UI: bottom right, above the status line and prompt menu.
       this.info.style.right = "0";
-      this.info.style.bottom = `${this.dom.offsetHeight}px`;
+      // From the panel's real top edge: the host may have put elements below it.
+      const outer = this.wrapper.getBoundingClientRect();
+      this.info.style.bottom = `${Math.max(0, outer.bottom - this.dom.getBoundingClientRect().top)}px`;
     } else if (info.style === "menuDoc" && !this.floatingMenu.hidden) {
       this.info.style.left = `${this.floatingMenu.offsetLeft + this.floatingMenu.offsetWidth}px`;
       this.info.style.top = `${this.floatingMenu.offsetTop}px`;

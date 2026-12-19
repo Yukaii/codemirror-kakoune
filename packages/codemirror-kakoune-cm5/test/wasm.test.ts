@@ -13,12 +13,7 @@ jest.mock("kakoune-wasm", () => ({
     if (e.altKey && e.key.length === 1) return `<a-${e.key}>`;
     return undefined;
   },
-  faceStyle: (face: { fg?: string; bg?: string; attributes?: string[] }) => {
-    const style: Record<string, string> = {};
-    if (face.fg && face.fg !== "default") style.color = face.fg;
-    if (face.bg && face.bg !== "default") style.backgroundColor = face.bg;
-    return style;
-  },
+  ...jest.requireActual("../../kakoune-wasm/src/faces"),
 }));
 
 import { KAKOUNE_SYNC_ORIGIN, kakouneSession, kakouneWasm } from "../src/wasm";
@@ -94,8 +89,24 @@ function createEditor(doc: string, options: CodeMirror.EditorConfiguration = {})
   return CodeMirror.fromTextArea(textarea, options);
 }
 
+function rect(r: Partial<DOMRect>): DOMRect {
+  return { x: 0, y: 0, top: 0, bottom: 0, left: 0, right: 0, width: 0, height: 0, toJSON: () => ({}), ...r } as DOMRect;
+}
+
+/** Makes `width: 100ch` probes measure `ch` pixels per ch; other elements keep jsdom's empty rect. */
+function stubCh(ch: number) {
+  const original = HTMLElement.prototype.getBoundingClientRect;
+  return jest.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+    return this.style.width === "100ch" ? rect({ width: ch * 100 }) : original.call(this);
+  });
+}
+
 afterEach(() => {
   document.body.innerHTML = "";
+});
+
+afterEach(() => {
+  jest.restoreAllMocks();
 });
 
 describe("kakouneWasm (CodeMirror 5)", () => {
@@ -408,5 +419,67 @@ describe("kakouneWasm (CodeMirror 5)", () => {
 
     handle.destroy();
     expect(cm.getOption("selectionsMayTouch")).toBe(false);
+  });
+
+  describe("UI surfaces", () => {
+    const face = { fg: "default", bg: "default", attributes: [] };
+    const line = (contents: string) => [{ face, contents }];
+    const infoShow = (style: string): KakouneSessionEvent["ui"] => ({
+      method: "info_show",
+      params: [line("Title"), [line("Body")], { line: 0, column: 0 }, face, style],
+    });
+
+    it("lets the host theme default-colored surfaces through CSS variables", () => {
+      const mock = createMockEngine();
+      const cm = createEditor("hello");
+      const handle = kakouneWasm(cm, { engine: mock as unknown as KakouneEngine });
+      const wrapper = cm.getWrapperElement();
+      const session = mock.sessions[0];
+
+      session.emit({ ui: { method: "draw_status", params: [line(":"), line("x"), 1, line("normal"), face] } });
+      session.emit({ ui: infoShow("modal") });
+
+      for (const cls of ["cm-kakoune-status", "cm-kakoune-info"]) {
+        const surface = wrapper.querySelector<HTMLElement>(`.${cls}`)!;
+        expect(surface.style.background).toBe("var(--kak-face-bg, transparent)");
+        expect(surface.style.color).toBe("var(--kak-face-fg, inherit)");
+      }
+      // Text inside a surface shows the surface's colors instead of painting them again.
+      const span = wrapper.querySelector<HTMLElement>(".cm-kakoune-info span")!;
+      expect(span.style.background).toBe("transparent");
+      handle.destroy();
+    });
+
+    it("places prompt and modal info boxes above the panel's real top edge", () => {
+      const mock = createMockEngine();
+      const cm = createEditor("hello");
+      const handle = kakouneWasm(cm, { engine: mock as unknown as KakouneEngine });
+      const wrapper = cm.getWrapperElement();
+      const panel = wrapper.querySelector<HTMLElement>(".cm-kakoune-panel")!;
+      // A 30px high panel with a 25px host element below it.
+      jest.spyOn(wrapper, "getBoundingClientRect").mockReturnValue(rect({ top: 0, bottom: 400 }));
+      jest.spyOn(panel, "getBoundingClientRect").mockReturnValue(rect({ top: 345, bottom: 375 }));
+
+      mock.sessions[0].emit({ ui: infoShow("prompt") });
+
+      expect(wrapper.querySelector<HTMLElement>(".cm-kakoune-info")!.style.bottom).toBe("55px");
+      handle.destroy();
+    });
+
+    it("lays out the prompt menu with the menu's own character width", () => {
+      const mock = createMockEngine();
+      const cm = createEditor("hello");
+      const handle = kakouneWasm(cm, { engine: mock as unknown as KakouneEngine });
+      const wrapper = cm.getWrapperElement();
+      Object.defineProperty(wrapper, "clientWidth", { configurable: true, value: 700 });
+      stubCh(10);
+
+      const items = Array.from({ length: 30 }, (_, i) => line(`cmd${i % 10}`));
+      mock.sessions[0].emit({ ui: { method: "menu_show", params: [items, { line: 0, column: 0 }, face, face, "prompt"] } });
+
+      // Items are 4 chars + 2: 700px / (10px * 6) = 11 columns.
+      expect(wrapper.querySelector<HTMLElement>(".cm-kakoune-prompt-menu")!.style.gridTemplateColumns).toBe("repeat(11, 6ch)");
+      handle.destroy();
+    });
   });
 });

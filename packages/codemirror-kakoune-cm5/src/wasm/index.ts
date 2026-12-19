@@ -114,14 +114,14 @@ const BASE_CSS = `
   right: 0;
   bottom: 0;
   z-index: 150;
-  font-family: monospace;
+  font-family: var(--kak-font, monospace);
   white-space: pre;
-  line-height: 1.4;
+  line-height: var(--kak-line-height, 1.4);
 }
 .cm-kakoune-status.cm-kakoune-status-detached {
-  font-family: monospace;
+  font-family: var(--kak-font, monospace);
   white-space: pre;
-  line-height: 1.4;
+  line-height: var(--kak-line-height, 1.4);
   min-width: 0;
 }
 .cm-kakoune-wasm .cm-kakoune-status,
@@ -147,9 +147,9 @@ const BASE_CSS = `
 .cm-kakoune-wasm .cm-kakoune-info {
   position: absolute;
   z-index: 200;
-  font-family: monospace;
+  font-family: var(--kak-font, monospace);
   white-space: pre;
-  line-height: 1.4;
+  line-height: var(--kak-line-height, 1.4);
   max-width: min(80ch, 100%);
   overflow: hidden;
 }
