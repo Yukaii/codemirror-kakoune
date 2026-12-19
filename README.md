@@ -177,8 +177,9 @@ Use `pnpm build:playground` or, after `pnpm --filter kakoune-wasm wasm`,
 including `licenses/`. Both apps link to the notices and a source download
 for the optional Linux VM. The [npm package notices](./packages/kakoune-wasm/THIRD-PARTY-NOTICES.md)
 cover the editor and its runtime. The CM5 WASM page (`apps/playground-cm5/wasm/`)
-has no Linux VM; it is deployed under the CM6 playground's `cm5/` and links to
-the same `licenses/`.
+is deployed under the CM6 playground's `cm5/` and links to the same `licenses/`;
+its build checks that it ships the same Linux VM binaries
+(`wasm-licenses.py --check-assets`).
 
 Production builds use Python 3.11+ and curl to fetch about 217 MiB once.
 The files are cached under `node_modules/.cache/wasm-sources` and verified
