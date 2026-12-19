@@ -108,6 +108,54 @@ kakouneWasm({
 `view.state.field(kakouneModeField)` and `view.state.field(kakouneSelectionsField)`
 give the current values at any time.
 
+### Key handlers of your own
+
+`kakouneWasm()` handles keys at `Prec.highest`, but extensions of equal precedence
+run in config order. If you add Kakoune after your own config (a compartment
+filled later, `StateEffect.appendConfig`), your own `Prec.highest` key handlers run
+first and also see the keys Kakoune takes: Enter would both confirm a Kakoune
+prompt and run your Enter binding. Put `kakouneInput()` in your base config before
+them:
+
+```ts
+import { kakouneInput } from "codemirror-kakoune/wasm";
+
+new EditorView({
+  extensions: [kakouneInput(), Prec.highest(keymap.of(myKeys)), kakouneCompartment.of([])],
+});
+// Later: kakouneCompartment.reconfigure(kakouneWasm({ engine }))
+```
+
+`kakouneInput()` does nothing while Kakoune is not active, and keys Kakoune leaves
+(such as Cmd shortcuts on macOS) still reach the handlers after it. A compartment
+keeps its place in the config, so declaring the Kakoune compartment before your
+own handlers works too.
+
+### Theming Kakoune's UI
+
+Kakoune's faces color the status line, menus and info boxes as inline styles.
+A named color uses `var(--kak-<name>, …)`, so CSS can remap the terminal palette
+(`--kak-blue`, `--kak-bright-black`…). A `default` color on a surface uses
+`var(--kak-face-fg, inherit)` / `var(--kak-face-bg, transparent)`, so a surface
+can get colors from CSS without a colorscheme. An inline face style wins over a
+plain `background` rule, so set these variables instead:
+
+```css
+.cm-kakoune-info, .cm-kakoune-menu, .cm-kakoune-prompt-menu { --kak-face-bg: white; --kak-face-fg: #333; }
+.cm-kakoune-status { --kak-face-bg: #f4f4f4; }
+```
+
+| Variable | Default | Used for |
+|---|---|---|
+| `--kak-face-fg` / `--kak-face-bg` | `inherit` / `transparent` | `default` face colors of a surface (status line, menus, info box) |
+| `--kak-<color>` | Tomorrow Night palette | named Kakoune colors (`--kak-blue`, `--kak-bright-white`…) |
+| `--kak-default-fg` / `--kak-default-bg` | `CanvasText` / `Canvas` | `default` colors swapped by `+r` (reverse) |
+| `--kak-font` | `monospace` | font of the panel, menus, info boxes and a detached status line |
+| `--kak-line-height` | `1.4` | their line height |
+| `--kak-selection`, `--kak-cursor`, `--kak-cursor-secondary`, `--kak-insert-cursor` | | selections and cursors in the buffer |
+
+With `statusParent`, set `--kak-font: inherit` on your bar to use its font.
+
 ## Features
 
 - **Selection-First Motions**: `h`, `j`, `k`, `l`, `w`, `b`, `e`, `W`, `B`, `E`, `0`, `$`, `gh`, `gl`, `gk`, `gj`, `gg`, `G`.

@@ -342,6 +342,26 @@ const inputHandlers = Prec.highest(
   }),
 );
 
+/**
+ * Kakoune's key and input handlers on their own, to place them before the
+ * host's own key handlers.
+ *
+ * `kakouneWasm()` already includes them at `Prec.highest`, but extensions of
+ * equal precedence run in config order. An editor that adds `kakouneWasm()`
+ * after its own config (e.g. with `StateEffect.appendConfig`) runs its own
+ * `Prec.highest` key handlers first, so they also see the keys Kakoune takes
+ * (Enter confirming a Kakoune prompt would also continue a Markdown list).
+ *
+ * Put `kakouneInput()` in the base config, before those handlers. It does
+ * nothing while no Kakoune session is active, and the copy inside
+ * `kakouneWasm()` is then ignored: CodeMirror keeps the first occurrence of an
+ * extension. Keys Kakoune does not take (e.g. Cmd shortcuts on macOS) reach the
+ * handlers after it.
+ */
+export function kakouneInput(): Extension {
+  return inputHandlers;
+}
+
 const modeAttributes = EditorView.editorAttributes.compute([kakouneModeField], (state) => {
   const mode = state.field(kakouneModeField);
   // data-kakoune-mode keeps the values used by the JavaScript engine's styles.
@@ -376,7 +396,7 @@ const kakouneTheme = EditorView.baseTheme({
   },
   // An explicit line height: with `normal`, generic monospace rows are shorter
   // than their glyphs, and the status line paints over the last menu row's descenders.
-  ".cm-kakoune-panel": { fontFamily: "monospace", whiteSpace: "pre", position: "relative", lineHeight: "1.4" },
+  ".cm-kakoune-panel": { fontFamily: "var(--kak-font, monospace)", whiteSpace: "pre", position: "relative", lineHeight: "var(--kak-line-height, 1.4)" },
   ".cm-kakoune-status": { display: "flex", justifyContent: "space-between", gap: "1ch", padding: "0 0.5ch", overflow: "hidden" },
   ".cm-kakoune-status-left, .cm-kakoune-status-right": { overflow: "hidden", textOverflow: "ellipsis" },
   ".cm-kakoune-status-right": { flexShrink: "0" },
@@ -388,9 +408,9 @@ const kakouneTheme = EditorView.baseTheme({
   ".cm-kakoune-menu, .cm-kakoune-info": {
     position: "absolute",
     zIndex: "200",
-    fontFamily: "monospace",
+    fontFamily: "var(--kak-font, monospace)",
     whiteSpace: "pre",
-    lineHeight: "1.4",
+    lineHeight: "var(--kak-line-height, 1.4)",
     maxWidth: "min(80ch, 100%)",
     overflow: "hidden",
   },
