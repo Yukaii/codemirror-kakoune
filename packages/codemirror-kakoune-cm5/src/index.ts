@@ -54,7 +54,7 @@ import {
   type KakouneMode,
   type KakounePromptState
 } from "kakoune-core-js";
-import { Cm5Adapter } from "./adapter";
+import { Cm5Adapter } from "./adapter.js";
 
 export type { KakouneMode as KakouneCm5Mode };
 

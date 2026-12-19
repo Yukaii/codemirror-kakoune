@@ -1,5 +1,5 @@
-import type { KakouneBinding, KakouneMode, WhichKeyItem } from "./types";
-import { parseKakrc, tokenizeKakrcKeys, type KakrcConfig } from "./kakrc";
+import type { KakouneBinding, KakouneMode, WhichKeyItem } from "./types.js";
+import { parseKakrc, tokenizeKakrcKeys, type KakrcConfig } from "./kakrc.js";
 
 function sequenceKey(sequence: string[]): string {
   return sequence.join("\u0001");

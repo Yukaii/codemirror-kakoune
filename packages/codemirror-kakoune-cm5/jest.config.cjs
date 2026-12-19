@@ -19,6 +19,8 @@ module.exports = {
   setupFilesAfterEnv: ["<rootDir>/test/setup.ts"],
   moduleFileExtensions: ["ts", "js", "json"],
   moduleNameMapper: {
+    // Sources import "./x.js" (the emitted name) for "./x.ts".
+    "^(\\.{1,2}/.*)\\.js$": "$1",
     "^kakoune-core-js$": "<rootDir>/../kakoune-core/src/index.ts",
     "^kakoune-wasm$": "<rootDir>/../kakoune-wasm/src/index.ts"
   },

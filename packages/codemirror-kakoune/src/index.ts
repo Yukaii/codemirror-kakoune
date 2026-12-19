@@ -16,8 +16,8 @@ import {
   type KakouneMode,
   type KakouneOptions,
   type KakouneState
-} from "./state";
-import { KakouneKeyProcessor, normalizeKeyStroke } from "./keys";
+} from "./state.js";
+import { KakouneKeyProcessor, normalizeKeyStroke } from "./keys.js";
 import {
   buildKakouneCommands,
   commitSearchPrompt,
@@ -36,7 +36,7 @@ import {
   deleteSplitPromptChar,
   cancelSplitPrompt,
   handleSplitPromptKey
-} from "./commands";
+} from "./commands.js";
 
 export type {
   KakouneMode,
@@ -51,7 +51,7 @@ export type {
   PipeCallbackParams,
   PipeCallback,
   ExecuteCommandCallback
-} from "./state";
+} from "./state.js";
 export {
   kakouneStateField,
   kakouneInitialModeFacet,
@@ -72,9 +72,9 @@ export {
   kakouneExecuteCommandFacet,
   kakouneSelectionTypeField,
   setKakouneSelectionTypeEffect
-} from "./state";
-export { normalizeKeyStroke, normalizeCm5Key, normalizeCm5Keys, KakouneKeyProcessor } from "./keys";
-export { Cm6Adapter, withAdapter } from "./adapter";
+} from "./state.js";
+export { normalizeKeyStroke, normalizeCm5Key, normalizeCm5Keys, KakouneKeyProcessor } from "./keys.js";
+export { Cm6Adapter, withAdapter } from "./adapter.js";
 export {
   buildKakouneCommands,
   commitSearchPrompt,
@@ -105,7 +105,7 @@ export {
   scrollViewportColumns,
   scrollPageMoveSelections,
   kakouneCommands
-} from "./commands";
+} from "./commands.js";
 
 function createKakouneHandler(processor: KakouneKeyProcessor) {
   return EditorView.domEventHandlers({

@@ -7,7 +7,7 @@ import {
   setKakouneModeEffect,
   setKakouneRegisterEffect,
   setKakouneReplaceInsertAnchorsEffect
-} from "./state";
+} from "./state.js";
 
 export class Cm6Adapter implements EditorHost {
   constructor(private readonly view: EditorView) {}

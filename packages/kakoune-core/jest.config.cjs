@@ -15,6 +15,10 @@ module.exports = {
     ]
   },
   testMatch: ["<rootDir>/test/**/*.test.ts"],
+  moduleNameMapper: {
+    // Sources import "./x.js" (the emitted name) for "./x.ts".
+    "^(\\.{1,2}/.*)\\.js$": "$1"
+  },
   moduleFileExtensions: ["ts", "js", "json"],
   clearMocks: true
 };

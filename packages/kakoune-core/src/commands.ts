@@ -1,12 +1,12 @@
-import type { EditorHost, SelectionRange } from "./types";
-import { isEmptyRange, rangeFrom, rangeTo } from "./types";
+import type { EditorHost, SelectionRange } from "./types.js";
+import { isEmptyRange, rangeFrom, rangeTo } from "./types.js";
 import {
   clamp,
   lineColumnPos,
   moveWordBackwardRange,
   moveWordEndRange,
   moveWordForwardRange
-} from "./document";
+} from "./document.js";
 
 export function setMode(editor: EditorHost, mode: "select" | "insert"): boolean {
   editor.setMode(mode);
