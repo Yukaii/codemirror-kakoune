@@ -79,7 +79,7 @@ const handle = kakouneWasm(editor, { engine });
 - `kakouneSession(editor)?.exec("set-option global indentwidth 2")` runs Kakoune commands;
   `KakouneEngine.load({ config, kakrc, userKakrc })` configures the server.
 - No shell exists in WebAssembly: `%sh{}`, `|`, `!` and `$` fail with an error, unless the
-  engine gets one (`KakouneEngine.load({ shell })`). The editor refuses host edits and
+  engine gets one (`KakouneEngine.load({ shell, shellBuild: () => import("kakoune-wasm/shell") })`). The editor refuses host edits and
   selections while a shell command runs.
 
 ### Fitting it into your app's UI

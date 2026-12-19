@@ -56,7 +56,8 @@ export interface EngineOptions extends Omit<LoadOptions, "shell"> {
   userKakrc?: string;
   /**
    * Run %sh{}, |, ! and $ with this (e.g. {@link shellFromExec} over a Linux
-   * VM). Uses the JSPI build, so check {@link shellSupported} first.
+   * VM). Uses the JSPI build, so check {@link shellSupported} first, and pass
+   * `shellBuild: () => import("kakoune-wasm/shell")` too.
    */
   shell?: KakouneShell;
 }

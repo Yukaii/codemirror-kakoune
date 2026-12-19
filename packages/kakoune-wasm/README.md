@@ -77,6 +77,7 @@ if (shellSupported()) {
   const engine = await KakouneEngine.load({
     kakrc: true,
     shell: shellFromExec((file, args, opts) => vm.exec(file, args, opts)),
+    shellBuild: () => import("kakoune-wasm/shell"),
   });
 }
 ```
@@ -85,7 +86,13 @@ A shell is any `({ cmd, params, env, input }) => Promise<{ stdout, stderr, statu
 run `sh -c cmd sh ...params` with the `$kak_*` variables in `env` (`"name=value"`) and
 `input` on stdin.
 
-This loads a second build of Kakoune (`dist/wasm-shell/`) made with
+`shellBuild` loads a second build of Kakoune from its own entry point,
+`kakoune-wasm/shell` (`dist/wasm-shell/`, another ~2.6 MB `kak.wasm`). Because the
+main entry never imports it, a bundler leaves it out of apps that don't use a shell;
+with the `import()` above it becomes a chunk that is only fetched when a shell is
+used. Passing `shell` without `shellBuild` throws.
+
+That build is made with
 [JSPI](https://github.com/WebAssembly/js-promise-integration): `ShellManager::eval`
 awaits the host's Promise and the WebAssembly stack is suspended meanwhile, so the rest of
 Kakoune is unchanged. Consequences:
@@ -98,7 +105,7 @@ Kakoune is unchanged. Consequences:
 - While a command runs, `engine.shellBusy` is true (`onShellBusy` reports changes). Keys are
   queued, but a host editor shouldn't change its document meanwhile: `kakouneWasm()` makes the
   CodeMirror editor read-only until it is done.
-- `checkKakrc(text, { shell })` runs `%sh{}` lines instead of commenting them out.
+- `checkKakrc(text, { shell, shellBuild })` runs `%sh{}` lines instead of commenting them out.
 - Plugins that talk back to Kakoune (`kak -p`, `$kak_command_fifo`) still can't: there is no
   session socket. `ShellManager::spawn` isn't supported.
 

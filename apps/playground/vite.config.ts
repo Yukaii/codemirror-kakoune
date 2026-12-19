@@ -11,6 +11,8 @@ export default defineConfig({
       "codemirror-kakoune": resolve(root, "../../packages/codemirror-kakoune/src"),
       "codemirror-kakoune-cm5": resolve(root, "../../packages/codemirror-kakoune-cm5/src"),
       "kakoune-core-js": resolve(root, "../../packages/kakoune-core/src"),
+      // Before "kakoune-wasm", which would also match this subpath.
+      "kakoune-wasm/shell": resolve(root, "../../packages/kakoune-wasm/src/shell.ts"),
       "kakoune-wasm": resolve(root, "../../packages/kakoune-wasm/src/index.ts")
     }
   },

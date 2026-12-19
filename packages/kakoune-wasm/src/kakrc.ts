@@ -7,7 +7,7 @@
 // commands that can't work here commented out, plus a report of why.
 
 import { KakouneEngine } from "./engine.js";
-import { HOME, type KakouneShell } from "./module.js";
+import { HOME, type KakouneShell, type ShellBuildLoader } from "./module.js";
 
 /** Where the browser build reads the user kakrc from ($KAKOUNE_CONFIG_DIR/kakrc). */
 export const USER_KAKRC_PATH = `${HOME}/.config/kak/kakrc`;
@@ -169,6 +169,8 @@ export interface CheckKakrcOptions {
    * are run instead of being commented out.
    */
   shell?: KakouneShell;
+  /** The shell build for the default engine: `() => import("kakoune-wasm/shell")`. Needed with `shell`. */
+  shellBuild?: ShellBuildLoader;
 }
 
 /**
@@ -177,7 +179,13 @@ export interface CheckKakrcOptions {
  * default a throwaway engine is used and the host's editors are untouched.
  */
 export async function checkKakrc(text: string, options: CheckKakrcOptions = {}): Promise<KakrcReport> {
-  const engine = options.engine ?? await KakouneEngine.load({ kakrc: true, shell: options.shell, print: () => {}, printErr: () => {} });
+  const engine = options.engine ?? await KakouneEngine.load({
+    kakrc: true,
+    shell: options.shell,
+    shellBuild: options.shellBuild,
+    print: () => {},
+    printErr: () => {},
+  });
   const hasShell = engine.hasShell;
   const { FS } = engine.module;
   const session = engine.open({ text: "", name: "*kakrc-check*", onEvent: () => {} });

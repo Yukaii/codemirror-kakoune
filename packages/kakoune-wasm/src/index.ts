@@ -24,6 +24,8 @@ export {
   type LoadOptions,
   type EmscriptenFS,
   type KakouneShell,
+  type KakouneFactory,
+  type ShellBuildLoader,
   type ShellRequest,
   type ShellResult,
 } from "./module.js";
