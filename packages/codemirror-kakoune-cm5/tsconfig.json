@@ -4,7 +4,10 @@
     "noEmit": true,
     "module": "ES2022",
     "moduleResolution": "Bundler",
-    "paths": { "kakoune-core-js": ["../kakoune-core/src"] }
+    "paths": {
+      "kakoune-core-js": ["../kakoune-core/src"],
+      "kakoune-wasm": ["../kakoune-wasm/src"]
+    }
   },
   "include": ["src/**/*.ts"]
 }

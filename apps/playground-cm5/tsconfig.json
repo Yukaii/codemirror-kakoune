@@ -1,12 +1,16 @@
 {
   "extends": "../../tsconfig.base.json",
   "compilerOptions": {
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
     "noEmit": true,
     "baseUrl": ".",
     "paths": {
       "codemirror-kakoune-cm5": ["../../packages/codemirror-kakoune-cm5/src"],
-      "kakoune-core-js": ["../../packages/kakoune-core/src"]
+      "codemirror-kakoune-cm5/wasm": ["../../packages/codemirror-kakoune-cm5/src/wasm/index.ts"],
+      "kakoune-core-js": ["../../packages/kakoune-core/src"],
+      "kakoune-wasm": ["../../packages/kakoune-wasm/src"]
     }
   },
-  "include": ["main.ts", "global.d.ts", "vite-env.d.ts"]
+  "include": ["main.ts", "wasm/main.ts", "global.d.ts", "vite-env.d.ts"]
 }

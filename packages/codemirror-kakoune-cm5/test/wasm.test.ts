@@ -1,0 +1,335 @@
+import CodeMirror from "codemirror";
+import type { KakouneEngine, KakouneSessionEvent, SessionOptions } from "kakoune-wasm";
+
+jest.mock("kakoune-wasm", () => ({
+  KakouneEngine: class {},
+  charKey: (ch: string) => (ch === "<" ? "<lt>" : ch),
+  keyFromEvent: (e: KeyboardEvent) => {
+    if (e.isComposing || e.key === "Dead" || e.key === "Process") return undefined;
+    if (e.key === "Enter") return "<ret>";
+    if (e.key === "Escape") return "<esc>";
+    if (e.key === "Backspace") return "<backspace>";
+    if (e.ctrlKey && e.key.length === 1) return `<c-${e.key.toLowerCase()}>`;
+    if (e.altKey && e.key.length === 1) return `<a-${e.key}>`;
+    return undefined;
+  },
+  faceStyle: (face: { fg?: string; bg?: string; attributes?: string[] }) => {
+    const style: Record<string, string> = {};
+    if (face.fg && face.fg !== "default") style.color = face.fg;
+    if (face.bg && face.bg !== "default") style.backgroundColor = face.bg;
+    return style;
+  },
+}));
+
+import { KAKOUNE_SYNC_ORIGIN, kakouneSession, kakouneWasm } from "../src/wasm";
+
+interface MockSession {
+  id: number;
+  isClosed: boolean;
+  keys: jest.Mock;
+  paste: jest.Mock;
+  resize: jest.Mock;
+  replace: jest.Mock;
+  select: jest.Mock;
+  exec: jest.Mock;
+  close: jest.Mock;
+  emit: (event: KakouneSessionEvent) => void;
+}
+
+function createMockEngine() {
+  const sessions: MockSession[] = [];
+  const busyListeners = new Set<(busy: boolean) => void>();
+  let shellBusy = false;
+
+  const engine = {
+    get shellBusy() {
+      return shellBusy;
+    },
+    onShellBusy(listener: (busy: boolean) => void) {
+      busyListeners.add(listener);
+      return () => busyListeners.delete(listener);
+    },
+    open(options: SessionOptions) {
+      const session: MockSession = {
+        id: sessions.length,
+        isClosed: false,
+        keys: jest.fn().mockResolvedValue(undefined),
+        paste: jest.fn().mockResolvedValue(undefined),
+        resize: jest.fn().mockResolvedValue(undefined),
+        replace: jest.fn().mockResolvedValue(undefined),
+        select: jest.fn().mockResolvedValue(undefined),
+        exec: jest.fn().mockResolvedValue(undefined),
+        close: jest.fn(() => {
+          session.isClosed = true;
+        }),
+        emit: (event) => {
+          if (event.exit !== undefined) session.close();
+          options.onEvent(event);
+        },
+      };
+      sessions.push(session);
+      return session;
+    },
+    setBusy(next: boolean) {
+      shellBusy = next;
+      busyListeners.forEach((l) => l(next));
+    },
+    sessions,
+    openCalls: [] as SessionOptions[],
+  };
+
+  const origOpen = engine.open.bind(engine);
+  engine.open = (options: SessionOptions) => {
+    engine.openCalls.push(options);
+    return origOpen(options);
+  };
+
+  return engine as typeof engine & { asEngine: KakouneEngine };
+}
+
+function createEditor(doc: string, options: CodeMirror.EditorConfiguration = {}) {
+  const textarea = document.createElement("textarea");
+  textarea.value = doc;
+  document.body.appendChild(textarea);
+  return CodeMirror.fromTextArea(textarea, options);
+}
+
+afterEach(() => {
+  document.body.innerHTML = "";
+});
+
+describe("kakouneWasm (CodeMirror 5)", () => {
+  it("opens a Kakoune session with initial text and buffer name", () => {
+    const mock = createMockEngine();
+    const cm = createEditor("hello\nworld");
+
+    const handle = kakouneWasm(cm, {
+      engine: mock as unknown as KakouneEngine,
+      bufferName: "notes.md",
+    });
+
+    expect(mock.openCalls).toHaveLength(1);
+    expect(mock.openCalls[0].text).toBe("hello\nworld");
+    expect(mock.openCalls[0].name).toBe("notes.md");
+    expect(kakouneSession(cm)).toBe(handle.session);
+    expect(cm.getWrapperElement().classList.contains("cm-kakoune-wasm")).toBe(true);
+    expect(cm.getWrapperElement().dataset.kakouneMode).toBe("select");
+    expect(cm.getWrapperElement().dataset.kakouneWasmMode).toBe("normal");
+    handle.destroy();
+  });
+
+  it("forwards keydown, paste, and beforeinput events to Kakoune", () => {
+    const mock = createMockEngine();
+    const cm = createEditor("abc");
+    const handle = kakouneWasm(cm, { engine: mock as unknown as KakouneEngine });
+    const session = mock.sessions[0];
+    const input = cm.getInputField();
+
+    const charEvent = new KeyboardEvent("keydown", { key: "w", bubbles: true, cancelable: true });
+    input.dispatchEvent(charEvent);
+    expect(charEvent.defaultPrevented).toBe(true);
+    expect(session.keys).toHaveBeenCalledWith("w");
+
+    const ltEvent = new KeyboardEvent("keydown", { key: "<", bubbles: true, cancelable: true });
+    input.dispatchEvent(ltEvent);
+    expect(session.keys).toHaveBeenCalledWith("<lt>");
+
+    const ctrlEvent = new KeyboardEvent("keydown", { key: "r", ctrlKey: true, bubbles: true, cancelable: true });
+    input.dispatchEvent(ctrlEvent);
+    expect(session.keys).toHaveBeenCalledWith("<c-r>");
+
+    // IME composition should pass through to CodeMirror.
+    const imeEvent = new KeyboardEvent("keydown", { key: "a", keyCode: 229, bubbles: true, cancelable: true });
+    input.dispatchEvent(imeEvent);
+    expect(imeEvent.defaultPrevented).toBe(false);
+
+    // Virtual keyboard beforeinput.
+    const beforeInput = new Event("beforeinput", { bubbles: true, cancelable: true }) as InputEvent;
+    Object.defineProperties(beforeInput, {
+      inputType: { value: "insertText" },
+      data: { value: "hi" },
+      isComposing: { value: false },
+    });
+    input.dispatchEvent(beforeInput);
+    expect(beforeInput.defaultPrevented).toBe(true);
+    expect(session.keys).toHaveBeenCalledWith("h", "i");
+
+    handle.destroy();
+  });
+
+  it("mirrors changes, selections, mode, and renders marks without echoing back", () => {
+    const mock = createMockEngine();
+    const onModeChange = jest.fn();
+    const cm = createEditor("hello world");
+    const handle = kakouneWasm(cm, {
+      engine: mock as unknown as KakouneEngine,
+      onModeChange,
+    });
+    const session = mock.sessions[0];
+
+    session.emit({
+      changes: [[0, 1, "HELLO world\n"]],
+      selections: { main: 0, ranges: [[0, 0, 0, 4]] },
+      mode: "insert",
+    });
+
+    expect(cm.getValue()).toBe("HELLO world");
+    expect(cm.listSelections()[0].anchor).toEqual({ line: 0, ch: 0 });
+    expect(cm.listSelections()[0].head).toEqual({ line: 0, ch: 5 });
+    expect(onModeChange).toHaveBeenCalledWith("insert", cm);
+    expect(cm.getWrapperElement().dataset.kakouneMode).toBe("insert");
+    expect(cm.getWrapperElement().dataset.kakouneWasmMode).toBe("insert");
+    expect(cm.getDoc().getAllMarks().length).toBeGreaterThanOrEqual(2);
+    expect(session.replace).not.toHaveBeenCalled();
+    expect(session.select).not.toHaveBeenCalled();
+
+    handle.destroy();
+    expect(cm.getDoc().getAllMarks()).toHaveLength(0);
+  });
+
+  it("forwards edits made through CodeMirror back to Kakoune", () => {
+    const mock = createMockEngine();
+    const cm = createEditor("hello");
+    const handle = kakouneWasm(cm, { engine: mock as unknown as KakouneEngine });
+    const session = mock.sessions[0];
+
+    cm.getDoc().replaceRange("!", { line: 0, ch: 5 }, { line: 0, ch: 5 }, "+input");
+
+    expect(session.replace).toHaveBeenCalledWith(0, 5, 0, 5, "!");
+    handle.destroy();
+  });
+
+  it("renders status line, prompt menu, and info box UI messages", () => {
+    const mock = createMockEngine();
+    const onUIMessage = jest.fn();
+    const cm = createEditor("hello");
+    const handle = kakouneWasm(cm, {
+      engine: mock as unknown as KakouneEngine,
+      onUIMessage,
+    });
+    const session = mock.sessions[0];
+    const wrapper = cm.getWrapperElement();
+    const defaultFace = { fg: "default", bg: "default", attributes: [] };
+
+    const msg: KakouneSessionEvent["ui"] = {
+      method: "draw_status",
+      params: [
+        [{ face: defaultFace, contents: ":" }],
+        [{ face: defaultFace, contents: "echo" }],
+        0,
+        [{ face: defaultFace, contents: "normal" }],
+        defaultFace,
+      ],
+    };
+    session.emit({ ui: msg });
+    expect(onUIMessage).toHaveBeenCalledWith(msg, cm);
+    expect(wrapper.querySelector(".cm-kakoune-status-left")?.textContent).toBe(":echo");
+    expect(wrapper.querySelector(".cm-kakoune-status-right")?.textContent).toBe("normal");
+
+    const promptMenu = wrapper.querySelector<HTMLElement>(".cm-kakoune-prompt-menu")!;
+    session.emit({
+      ui: {
+        method: "menu_show",
+        params: [
+          [[{ face: defaultFace, contents: "echo" }]],
+          { line: 0, column: 0 },
+          defaultFace,
+          defaultFace,
+          "prompt",
+        ],
+      },
+    });
+    expect(promptMenu.hidden).toBe(false);
+    expect(promptMenu.textContent).toContain("echo");
+
+    session.emit({ ui: { method: "menu_hide", params: [] } });
+    expect(promptMenu.hidden).toBe(true);
+
+    const info = wrapper.querySelector<HTMLElement>(".cm-kakoune-info")!;
+    session.emit({
+      ui: {
+        method: "info_show",
+        params: [
+          [{ face: defaultFace, contents: "Title" }],
+          [[{ face: defaultFace, contents: "Body" }]],
+          { line: 0, column: 0 },
+          defaultFace,
+          "modal",
+        ],
+      },
+    });
+    expect(info.hidden).toBe(false);
+    expect(info.textContent).toContain("Title");
+    expect(info.textContent).toContain("Body");
+
+    session.emit({ ui: { method: "info_hide", params: [] } });
+    expect(info.hidden).toBe(true);
+
+    handle.destroy();
+  });
+
+  it("refuses host edits while shellBusy is true but allows mirrored Kakoune updates", async () => {
+    const mock = createMockEngine();
+    const cm = createEditor("hello");
+    const handle = kakouneWasm(cm, { engine: mock as unknown as KakouneEngine });
+    const session = mock.sessions[0];
+
+    mock.setBusy(true);
+    await Promise.resolve();
+    expect(handle.shellBusy).toBe(true);
+    expect(cm.getWrapperElement().hasAttribute("data-kakoune-shell-busy")).toBe(true);
+
+    // Host edit is blocked.
+    cm.getDoc().replaceRange("x", { line: 0, ch: 0 }, { line: 0, ch: 0 }, "+input");
+    expect(cm.getValue()).toBe("hello");
+    expect(session.replace).not.toHaveBeenCalled();
+
+    // Mirrored edit from Kakoune is still applied.
+    session.emit({ changes: [[0, 1, "from-kak\n"]] });
+    expect(cm.getValue()).toBe("from-kak");
+
+    // Direct sync origin is also allowed.
+    cm.getDoc().replaceRange("!", { line: 0, ch: 8 }, { line: 0, ch: 8 }, KAKOUNE_SYNC_ORIGIN);
+    expect(cm.getValue()).toBe("from-kak!");
+
+    mock.setBusy(false);
+    await Promise.resolve();
+    expect(handle.shellBusy).toBe(false);
+    expect(cm.getWrapperElement().hasAttribute("data-kakoune-shell-busy")).toBe(false);
+
+    handle.destroy();
+  });
+
+  it("restarts the session when Kakoune exits (:q)", async () => {
+    const mock = createMockEngine();
+    const cm = createEditor("hello");
+    const handle = kakouneWasm(cm, { engine: mock as unknown as KakouneEngine });
+
+    mock.sessions[0].emit({ exit: 0 });
+    expect(handle.session).toBeNull();
+
+    await Promise.resolve();
+    expect(mock.sessions).toHaveLength(2);
+    expect(handle.session).toBe(mock.sessions[1]);
+
+    handle.destroy();
+  });
+
+  it("restores the previous keyMap and removes UI on destroy", () => {
+    const mock = createMockEngine();
+    (CodeMirror as unknown as { keyMap: Record<string, object> }).keyMap.customTest = {};
+    const cm = createEditor("hello", { keyMap: "customTest" });
+    const handle = kakouneWasm(cm, { engine: mock as unknown as KakouneEngine });
+
+    expect(cm.getOption("keyMap")).toBe("default");
+    expect(cm.getWrapperElement().querySelector(".cm-kakoune-panel")).not.toBeNull();
+
+    handle.destroy();
+
+    expect(cm.getOption("keyMap")).toBe("customTest");
+    expect(cm.getWrapperElement().querySelector(".cm-kakoune-panel")).toBeNull();
+    expect(cm.getWrapperElement().classList.contains("cm-kakoune-wasm")).toBe(false);
+    expect(kakouneSession(cm)).toBeNull();
+    expect(mock.sessions[0].close).toHaveBeenCalled();
+  });
+});

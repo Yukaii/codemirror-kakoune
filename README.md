@@ -14,11 +14,11 @@ A modular suite bringing Kakoune's selection-first modal editing paradigm to Cod
 | **[`kakoune-core-js`](./packages/kakoune-core)** | [![npm](https://img.shields.io/npm/v/kakoune-core-js)](https://www.npmjs.com/package/kakoune-core-js) | Framework-agnostic Kakoune engine (`EditorHost`, `KakouneKeyProcessor`, `parseKakrc`, portable commands) | [npm](https://www.npmjs.com/package/kakoune-core-js) · [JSR](https://jsr.io/@ykmade/kakoune-core-js) |
 | **[`codemirror-kakoune`](./packages/codemirror-kakoune)** | [![npm](https://img.shields.io/npm/v/codemirror-kakoune)](https://www.npmjs.com/package/codemirror-kakoune) | CodeMirror 6 extension with modal editing, prompt controllers, and multiple selection rendering | [npm](https://www.npmjs.com/package/codemirror-kakoune) · [JSR](https://jsr.io/@ykmade/codemirror-kakoune) |
 | **[`codemirror-kakoune-cm5`](./packages/codemirror-kakoune-cm5)** | [![npm](https://img.shields.io/npm/v/codemirror-kakoune-cm5)](https://www.npmjs.com/package/codemirror-kakoune-cm5) | CodeMirror 5 adapter adhering to CM5's native `keyMap` architecture | [npm](https://www.npmjs.com/package/codemirror-kakoune-cm5) · [JSR](https://jsr.io/@ykmade/codemirror-kakoune-cm5) |
-| **[`kakoune-wasm`](./packages/kakoune-wasm)** | WebAssembly | Upstream Kakoune compiled with Emscripten, with an embedding API; powers `codemirror-kakoune/wasm` | [README](./packages/kakoune-wasm) |
+| **[`kakoune-wasm`](./packages/kakoune-wasm)** | WebAssembly | Upstream Kakoune compiled with Emscripten, with an embedding API; powers `codemirror-kakoune/wasm` and `codemirror-kakoune-cm5/wasm` | [README](./packages/kakoune-wasm) |
 | **[`obsidian-kakoune`](./packages/obsidian-kakoune)** | Obsidian Plugin | Desktop Obsidian plugin providing native modal editing for markdown notes | [README](./packages/obsidian-kakoune) |
 | **[`browser-kakoune`](./apps/browser-extension)** | Browser Extension (MV3) | WebExtension (Chrome, Firefox, Edge, Brave) bringing Kakoune modal editing to `<textarea>`, CM5, and CM6 | [README](./apps/browser-extension) |
 | **[`playground`](./apps/playground)** | Vite App (CM6) | Interactive web playground testing CodeMirror 6 with Kakoune bindings | [Live Demo](https://yukaii.github.io/codemirror-kakoune/) |
-| **[`playground-cm5`](./apps/playground-cm5)** | Vite App (CM5) | Interactive web playground testing CodeMirror 5 with Kakoune bindings | [Live Demo](https://yukaii.github.io/codemirror-kakoune/cm5/) |
+| **[`playground-cm5`](./apps/playground-cm5)** | Vite App (CM5) | Interactive web playground testing CodeMirror 5 with Kakoune bindings, plus real Kakoune (WASM) | [Live Demo](https://yukaii.github.io/codemirror-kakoune/cm5/) · [WASM](https://yukaii.github.io/codemirror-kakoune/cm5/wasm/) |
 
 ---
 
@@ -176,7 +176,10 @@ Use `pnpm build:playground` or, after `pnpm --filter kakoune-wasm wasm`,
 `pnpm --filter kakoune-wasm-app build`. Deploy the full resulting `dist/`
 including `licenses/`. Both apps link to the notices and a source download
 for the optional Linux VM. The [npm package notices](./packages/kakoune-wasm/THIRD-PARTY-NOTICES.md)
-cover the editor and its runtime.
+cover the editor and its runtime. The CM5 WASM page (`apps/playground-cm5/wasm/`)
+is deployed under the CM6 playground's `cm5/` and links to the same `licenses/`;
+its build checks that it ships the same Linux VM binaries
+(`wasm-licenses.py --check-assets`).
 
 Production builds use Python 3.11+ and curl to fetch about 217 MiB once.
 The files are cached under `node_modules/.cache/wasm-sources` and verified

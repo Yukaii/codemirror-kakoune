@@ -4,12 +4,14 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "vite build",
+    "build": "vite build && python3 ../../scripts/wasm-licenses.py --check-assets dist/assets",
     "typecheck": "tsc -p tsconfig.json"
   },
   "dependencies": {
     "codemirror": "^5.65.21",
-    "codemirror-kakoune-cm5": "workspace:*"
+    "codemirror-kakoune-cm5": "workspace:*",
+    "kakoune-wasm": "workspace:*",
+    "unkernel": "0.3.0-261211-8c60aa6"
   },
   "devDependencies": {
     "@types/codemirror": "^5.60.18",

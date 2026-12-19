@@ -155,6 +155,12 @@ importers:
       codemirror-kakoune-cm5:
         specifier: workspace:*
         version: link:../../packages/codemirror-kakoune-cm5
+      kakoune-wasm:
+        specifier: workspace:*
+        version: link:../../packages/kakoune-wasm
+      unkernel:
+        specifier: 0.3.0-261211-8c60aa6
+        version: 0.3.0-261211-8c60aa6
     devDependencies:
       '@types/codemirror':
         specifier: ^5.60.18
@@ -230,9 +236,12 @@ importers:
       jest-environment-jsdom:
         specifier: ^30.5.2
         version: 30.5.2
+      kakoune-wasm:
+        specifier: workspace:*
+        version: link:../kakoune-wasm
       ts-jest:
         specifier: ^29.4.15
-        version: 29.4.15(@babel/core@7.29.20)(@jest/transform@30.5.2)(@jest/types@30.5.1)(babel-jest@30.5.2(@babel/core@7.29.20))(esbuild@0.28.2)(jest-util@30.5.1)(jest@30.5.2(@types/node@25.9.13))(typescript@6.0.3)
+        version: 29.4.15(@babel/core@7.29.20)(@jest/transform@30.5.2)(@jest/types@30.5.1)(babel-jest@30.5.2(@babel/core@7.29.20))(jest-util@30.5.1)(jest@30.5.2)(typescript@6.0.3)
       typescript:
         specifier: ^6.0.3
         version: 6.0.3
@@ -247,7 +256,7 @@ importers:
         version: 30.5.2(@types/node@25.9.13)
       ts-jest:
         specifier: ^29.4.15
-        version: 29.4.15(@babel/core@7.29.20)(@jest/transform@30.5.2)(@jest/types@30.5.1)(babel-jest@30.5.2(@babel/core@7.29.20))(esbuild@0.28.2)(jest-util@30.5.1)(jest@30.5.2(@types/node@25.9.13))(typescript@6.0.3)
+        version: 29.4.15(@babel/core@7.29.20)(@jest/transform@30.5.2)(@jest/types@30.5.1)(babel-jest@30.5.2(@babel/core@7.29.20))(jest-util@30.5.1)(jest@30.5.2)(typescript@6.0.3)
       typescript:
         specifier: ^6.0.3
         version: 6.0.3
@@ -6774,6 +6783,26 @@ snapshots:
       '@jest/types': 30.5.1
       babel-jest: 30.5.2(@babel/core@7.29.20)
       esbuild: 0.28.2
+      jest-util: 30.5.1
+
+  ts-jest@29.4.15(@babel/core@7.29.20)(@jest/transform@30.5.2)(@jest/types@30.5.1)(babel-jest@30.5.2(@babel/core@7.29.20))(jest-util@30.5.1)(jest@30.5.2)(typescript@6.0.3):
+    dependencies:
+      bs-logger: 0.2.6
+      fast-json-stable-stringify: 2.1.0
+      handlebars: 4.7.10
+      jest: 30.5.2(@types/node@25.9.13)
+      json5: 2.2.3
+      lodash.memoize: 4.1.2
+      make-error: 1.3.6
+      semver: 7.8.6
+      type-fest: 4.41.0
+      typescript: 6.0.3
+      yargs-parser: 21.1.1
+    optionalDependencies:
+      '@babel/core': 7.29.20
+      '@jest/transform': 30.5.2
+      '@jest/types': 30.5.1
+      babel-jest: 30.5.2(@babel/core@7.29.20)
       jest-util: 30.5.1
 
   tsconfig-paths@3.15.0:

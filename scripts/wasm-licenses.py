@@ -136,13 +136,29 @@ def check_package():
                 raise ValueError("Unexpected WASM in the package. Check the bundled licenses.")
 
 
-def check_site(out, pins):
-    assets = out.parent / "assets"
+def check_binaries(assets):
     for filename, sha in PINS["binaries"].items():
         file = Path(filename)
         matches = list(assets.glob(f"{file.stem}-*{file.suffix}"))
         if len(matches) != 1 or digest(matches[0]) != sha:
             raise ValueError(f"Review the corresponding source for {filename}")
+
+
+def check_assets(assets):
+    # For a build deployed beside the playground (playground-cm5 under cm5/):
+    # it links to the playground's licenses/, so its VM binaries must be the
+    # exact ones that sources.tar there corresponds to.
+    if json.loads((VM / "package.json").read_text())["version"] != PINS["version"]:
+        raise ValueError("Update scripts/unkernel-sources.json for the installed unkernel version")
+    check_binaries(assets)
+    for engine in assets.glob("kak-*.wasm"):
+        check_kakoune(engine.read_bytes())
+    print(f"Verified the unkernel {PINS['version']} binaries in {assets}")
+
+
+def check_site(out, pins):
+    assets = out.parent / "assets"
+    check_binaries(assets)
     engines = list(assets.glob("kak-*.wasm"))
     if len(engines) != 2:
         raise ValueError("Expected two Kakoune engines")
@@ -200,8 +216,12 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--dev", action="store_true", help="Prepare the local Vite server without downloads")
     mode.add_argument("--check-package", action="store_true", help="Pack and verify kakoune-wasm")
+    mode.add_argument("--check-assets", type=Path, metavar="DIR",
+                      help="Verify the VM binaries of a build that links to the playground's licenses/")
     args = parser.parse_args()
     if args.check_package:
         check_package()
+    elif args.check_assets:
+        check_assets(args.check_assets)
     else:
         stage(args.dev)

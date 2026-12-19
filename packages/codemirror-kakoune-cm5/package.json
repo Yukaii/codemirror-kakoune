@@ -11,6 +11,11 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js",
       "default": "./dist/index.js"
+    },
+    "./wasm": {
+      "types": "./dist/wasm/index.d.ts",
+      "import": "./dist/wasm/index.js",
+      "default": "./dist/wasm/index.js"
     }
   },
   "files": [
@@ -41,7 +46,13 @@
     "kakoune-core-js": "workspace:*"
   },
   "peerDependencies": {
-    "codemirror": ">=5.0.0 <6"
+    "codemirror": ">=5.0.0 <6",
+    "kakoune-wasm": "workspace:^"
+  },
+  "peerDependenciesMeta": {
+    "kakoune-wasm": {
+      "optional": true
+    }
   },
   "devDependencies": {
     "@types/codemirror": "^5.60.18",
@@ -49,6 +60,7 @@
     "codemirror": "^5.65.21",
     "jest": "^30.5.2",
     "jest-environment-jsdom": "^30.5.2",
+    "kakoune-wasm": "workspace:*",
     "ts-jest": "^29.4.15",
     "typescript": "^6.0.3"
   }

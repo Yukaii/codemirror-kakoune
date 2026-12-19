@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, interactive-widget=overlays-content" />
+    <title>CodeMirror Kakoune Playground (CM5 WASM)</title>
+  </head>
+  <body data-theme="night">
+    <main class="shell">
+      <header class="bar">
+        <div class="brand-container">
+          <span class="brand">codemirror-kakoune</span>
+          <nav class="playground-nav" aria-label="Playground versions">
+            <a href="../../">CM6</a>
+            <a href="../">CM5</a>
+            <a href="../../wasm/">WASM</a>
+            <a href="./" aria-current="page">CM5 WASM</a>
+          </nav>
+          <a href="https://github.com/Yukaii/codemirror-kakoune" class="github-link" target="_blank" rel="noopener noreferrer" aria-label="GitHub Repository">↗</a>
+          <a href="https://www.npmjs.com/package/codemirror-kakoune-cm5" class="package-link" target="_blank" rel="noopener noreferrer" aria-label="NPM Package">npm</a>
+        </div>
+        <div class="controls">
+          <button id="shell-button" class="control config-toggle" type="button" title="Run %sh{}, |, ! and $ in a Linux VM in the page (13 MB)">
+            <span>shell</span> <strong>off</strong>
+          </button>
+          <button id="kakrc-button" class="control config-toggle" type="button" title="Bring your own kakrc">
+            <span>kakrc</span>
+          </button>
+          <span class="state">mode: <strong id="mode-pill">loading…</strong></span>
+        </div>
+      </header>
+
+      <div id="editor" class="wasm-editors">
+        <div id="editor-main" class="wasm-pane"></div>
+        <div id="editor-notes" class="wasm-pane"></div>
+      </div>
+
+      <footer class="footer wasm-footer">
+        <span>real <a href="https://kakoune.org" target="_blank" rel="noopener noreferrer">kakoune</a> compiled to WebAssembly, rendered by <a href="https://codemirror.net/5/" target="_blank" rel="noopener noreferrer">CodeMirror 5</a></span>
+        <span id="shell-note" hidden>· shell: <span></span> by <a href="https://unkernel.dev" target="_blank" rel="noopener noreferrer">unkernel</a></span>
+        <a href="../../licenses/index.html" target="_blank" rel="noopener noreferrer">Licenses &amp; source</a>
+      </footer>
+    </main>
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>

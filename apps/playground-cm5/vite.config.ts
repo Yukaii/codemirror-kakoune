@@ -9,8 +9,20 @@ export default defineConfig({
   resolve: {
     alias: {
       "codemirror-kakoune-cm5": resolve(root, "../../packages/codemirror-kakoune-cm5/src"),
-      "kakoune-core-js": resolve(root, "../../packages/kakoune-core/src")
+      "kakoune-core-js": resolve(root, "../../packages/kakoune-core/src"),
+      "kakoune-wasm": resolve(root, "../../packages/kakoune-wasm/src/index.ts")
     }
   },
-  build: { outDir: "dist", emptyOutDir: true }
+  build: {
+    // The WASM page awaits the engine at top level.
+    target: "es2022",
+    outDir: "dist",
+    emptyOutDir: true,
+    rollupOptions: {
+      input: {
+        main: resolve(root, "index.html"),
+        wasm: resolve(root, "wasm/index.html")
+      }
+    }
+  }
 });
