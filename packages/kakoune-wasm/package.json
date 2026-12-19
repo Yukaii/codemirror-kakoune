@@ -1,6 +1,6 @@
 {
   "name": "kakoune-wasm",
-  "version": "0.8.1",
+  "version": "0.9.0",
   "description": "Upstream Kakoune compiled to WebAssembly, with an embedding API for host editors.",
   "type": "module",
   "main": "./dist/index.js",
