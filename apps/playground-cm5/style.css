@@ -118,3 +118,10 @@ html, body { overflow-x: hidden; }
     font-size: 16px;
   }
 }
+
+/* WASM page (wasm/): two CodeMirror 5 editors on one Kakoune server. */
+.wasm-pane .CodeMirror {
+  flex: 1;
+  min-width: 0;
+  height: auto;
+}

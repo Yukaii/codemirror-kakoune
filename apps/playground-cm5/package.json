@@ -9,7 +9,8 @@
   },
   "dependencies": {
     "codemirror": "^5.65.21",
-    "codemirror-kakoune-cm5": "workspace:*"
+    "codemirror-kakoune-cm5": "workspace:*",
+    "kakoune-wasm": "workspace:*"
   },
   "devDependencies": {
     "@types/codemirror": "^5.60.18",
