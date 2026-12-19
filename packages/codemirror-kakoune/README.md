@@ -87,6 +87,27 @@ new EditorView({
 - Kakoune's insert-mode completion is limited to prompts by default (`autocomplete prompt`),
   so it does not compete with CodeMirror's.
 
+### Fitting it into your app's UI
+
+The status line can live outside the editor; the prompt menu, completion menu and
+info boxes always stay in the editor.
+
+```ts
+// Move the built-in status line into your own status bar.
+kakouneWasm({ engine, statusParent: document.querySelector("#status-bar")! });
+
+// Or draw it yourself: `left` / `right` are elements styled with Kakoune's faces.
+kakouneWasm({
+  engine,
+  renderStatus: ({ left, right }) => myStatusBar.replaceChildren(left, right),
+  onModeChange: (mode) => (modeBadge.textContent = mode),
+  onSelectionChange: ({ ranges, main }) => (selCount.textContent = `${ranges.length} sels`),
+});
+```
+
+`view.state.field(kakouneModeField)` and `view.state.field(kakouneSelectionsField)`
+give the current values at any time.
+
 ## Features
 
 - **Selection-First Motions**: `h`, `j`, `k`, `l`, `w`, `b`, `e`, `W`, `B`, `E`, `0`, `$`, `gh`, `gl`, `gk`, `gj`, `gg`, `G`.

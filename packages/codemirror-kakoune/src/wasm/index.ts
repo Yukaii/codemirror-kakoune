@@ -33,11 +33,20 @@ import {
   WidgetType,
   type ViewUpdate,
 } from "@codemirror/view";
-import { charKey, keyFromEvent, type KakouneEngine, type KakouneSession, type KakouneSessionEvent, type KakouneUIMessage } from "kakoune-wasm";
+import {
+  charKey,
+  keyFromEvent,
+  type KakouneEngine,
+  type KakouneSelections,
+  type KakouneSession,
+  type KakouneSessionEvent,
+  type KakouneUIMessage,
+} from "kakoune-wasm";
 import { charAfter, kakouneToSelection, lineChangesToSpecs, selectionToKakoune, toCoord } from "./sync";
-import { KakouneUI } from "./ui";
+import { KakouneUI, type KakouneStatus } from "./ui";
 
-export { KakouneEngine, type EngineOptions, type KakouneShell } from "kakoune-wasm";
+export { KakouneEngine, type EngineOptions, type KakouneSelections, type KakouneShell } from "kakoune-wasm";
+export type { KakouneStatus } from "./ui";
 
 export interface KakouneWasmOptions {
   /** A loaded engine (`await KakouneEngine.load()`); one engine can serve many editors. */
@@ -49,10 +58,25 @@ export interface KakouneWasmOptions {
   bufferName?: string;
   /** Show Kakoune's status line, prompt, menus and info boxes. Default true. */
   statusLine?: boolean;
+  /**
+   * Mount the status line in this element (e.g. the app's own status bar)
+   * instead of at the bottom of the editor. The prompt completion menu,
+   * insert-mode menu and info boxes stay in the editor.
+   */
+  statusParent?: HTMLElement;
+  /**
+   * Draw the status line yourself. When set, the built-in status line is not
+   * created (and `statusParent` is ignored); `left` and `right` are ready-made
+   * elements styled with Kakoune's faces, which can be appended as they are.
+   * Menus and info boxes are still drawn. Needs `statusLine` to be true.
+   */
+  renderStatus?: (status: KakouneStatus, view: EditorView) => void;
   /** Receives every UI message (draw_status, menu_show, info_show...). */
   onUIMessage?: (message: KakouneUIMessage, view: EditorView) => void;
   /** Called when Kakoune's input mode changes ("normal", "insert", "prompt"...). */
   onModeChange?: (mode: string, view: EditorView) => void;
+  /** Called when Kakoune's selections change (see also {@link kakouneSelectionsField}). */
+  onSelectionChange?: (selections: KakouneSelections, view: EditorView) => void;
 }
 
 /** Marks transactions that mirror Kakoune's state, so they are not sent back. */
@@ -64,6 +88,19 @@ const optionsFacet = Facet.define<KakouneWasmOptions, KakouneWasmOptions>({
 
 const setMode: StateEffectType<string> = StateEffect.define<string>();
 const setShellBusy: StateEffectType<boolean> = StateEffect.define<boolean>();
+const setSelections: StateEffectType<KakouneSelections> = StateEffect.define<KakouneSelections>();
+
+/**
+ * Kakoune's latest selections: inclusive [anchorLine, anchorCol, cursorLine, cursorCol]
+ * ranges (0-based lines, UTF-16 columns) and the main index, as Kakoune reported them.
+ */
+export const kakouneSelectionsField: StateField<KakouneSelections> = StateField.define<KakouneSelections>({
+  create: () => ({ main: 0, ranges: [[0, 0, 0, 0]] }),
+  update(value, tr) {
+    for (const e of tr.effects) if (e.is(setSelections)) value = e.value;
+    return value;
+  },
+});
 
 /** True while a shell command (%sh{}, |, !, $) runs and Kakoune is suspended. */
 export const kakouneShellBusyField: StateField<boolean> = StateField.define<boolean>({
@@ -198,14 +235,14 @@ const kakounePlugin = ViewPlugin.fromClass(
       if (e.selections) {
         const { selection, cursors, mainIndex } = kakouneToSelection(doc, e.selections);
         spec.selection = selection;
-        spec.effects.push(setCursors.of({ cursors, main: mainIndex }));
+        spec.effects.push(setCursors.of({ cursors, main: mainIndex }), setSelections.of(e.selections));
         spec.scrollIntoView = true;
       }
-      if (e.mode) {
-        spec.effects.push(setMode.of(e.mode));
-        options.onModeChange?.(e.mode, view);
-      }
+      if (e.mode) spec.effects.push(setMode.of(e.mode));
       view.dispatch(spec);
+      // After dispatch, so callbacks see the updated state.
+      if (e.selections) options.onSelectionChange?.(e.selections, view);
+      if (e.mode) options.onModeChange?.(e.mode, view);
     }
 
     update(update: ViewUpdate) {
@@ -312,7 +349,11 @@ const modeAttributes = EditorView.editorAttributes.compute([kakouneModeField], (
 });
 
 const kakounePanel = showPanel.of((view) => {
-  const ui = new KakouneUI(view);
+  const { statusParent, renderStatus } = view.state.facet(optionsFacet);
+  const ui = new KakouneUI(view, {
+    statusParent,
+    renderStatus: renderStatus && ((status) => renderStatus(status, view)),
+  });
   uis.set(view, ui);
   return ui;
 });
@@ -375,6 +416,7 @@ export function kakouneWasm(options: KakouneWasmOptions): Extension {
     // Without this CodeMirror keeps only the main range of Kakoune's selections.
     EditorState.allowMultipleSelections.of(true),
     kakouneModeField,
+    kakouneSelectionsField,
     kakouneShellBusyField,
     refuseWhileBusy,
     cursorsField,

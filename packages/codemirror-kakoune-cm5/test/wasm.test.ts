@@ -332,4 +332,81 @@ describe("kakouneWasm (CodeMirror 5)", () => {
     expect(kakouneSession(cm)).toBeNull();
     expect(mock.sessions[0].close).toHaveBeenCalled();
   });
+
+  describe("status line placement", () => {
+    const face = { fg: "default", bg: "default", attributes: [] };
+    const drawStatus: KakouneSessionEvent["ui"] = {
+      method: "draw_status",
+      params: [
+        [{ face, contents: ":" }],
+        [{ face, contents: "ec" }],
+        2,
+        [{ face, contents: "notes.md 1:1 3 sels - prompt" }],
+        face,
+      ],
+    };
+
+    it("mounts the status line in statusParent and keeps menus in the editor", () => {
+      const mock = createMockEngine();
+      const bar = document.createElement("div");
+      document.body.append(bar);
+      const cm = createEditor("hello");
+      const handle = kakouneWasm(cm, { engine: mock as unknown as KakouneEngine, statusParent: bar });
+      const wrapper = cm.getWrapperElement();
+
+      mock.sessions[0].emit({ ui: drawStatus });
+
+      const status = bar.querySelector(".cm-kakoune-status");
+      expect(status?.classList.contains("cm-kakoune-status-detached")).toBe(true);
+      expect(bar.querySelector(".cm-kakoune-status-left")?.textContent).toBe(":ec");
+      expect(wrapper.querySelector(".cm-kakoune-status")).toBeNull();
+      expect(wrapper.querySelector(".cm-kakoune-prompt-menu")).not.toBeNull();
+      expect(wrapper.querySelector(".cm-kakoune-info")).not.toBeNull();
+
+      handle.destroy();
+      expect(bar.querySelector(".cm-kakoune-status")).toBeNull();
+    });
+
+    it("hands draw_status to renderStatus instead of drawing it", () => {
+      const mock = createMockEngine();
+      const renderStatus = jest.fn();
+      const cm = createEditor("hello");
+      const handle = kakouneWasm(cm, { engine: mock as unknown as KakouneEngine, renderStatus });
+
+      mock.sessions[0].emit({ ui: drawStatus });
+
+      expect(renderStatus).toHaveBeenCalledTimes(1);
+      const [status, editor] = renderStatus.mock.calls[0];
+      expect(editor).toBe(cm);
+      expect(status.left.textContent).toBe(":ec");
+      expect(status.right.textContent).toBe("notes.md 1:1 3 sels - prompt");
+      expect(status.cursorPos).toBe(2);
+      expect(status.modeLine).toEqual(drawStatus!.params[3]);
+      expect(document.querySelector(".cm-kakoune-status")).toBeNull();
+      expect(cm.getWrapperElement().querySelector(".cm-kakoune-prompt-menu")).not.toBeNull();
+
+      handle.destroy();
+    });
+  });
+
+  it("reports Kakoune's selections and keeps touching selections apart", () => {
+    const mock = createMockEngine();
+    const onSelectionChange = jest.fn();
+    const cm = createEditor("abc");
+    expect(cm.getOption("selectionsMayTouch")).toBe(false);
+    const handle = kakouneWasm(cm, { engine: mock as unknown as KakouneEngine, onSelectionChange });
+    expect(cm.getOption("selectionsMayTouch")).toBe(true);
+
+    // `%s.<ret>`: one selection per character, each touching the next.
+    const selections = { main: 2, ranges: [[0, 0, 0, 0], [0, 1, 0, 1], [0, 2, 0, 2]] as [number, number, number, number][] };
+    mock.sessions[0].emit({ selections });
+
+    expect(onSelectionChange).toHaveBeenCalledWith(selections, cm);
+    expect(handle.selections).toEqual(selections);
+    expect(cm.listSelections()).toHaveLength(3);
+    expect(mock.sessions[0].select).not.toHaveBeenCalled();
+
+    handle.destroy();
+    expect(cm.getOption("selectionsMayTouch")).toBe(false);
+  });
 });

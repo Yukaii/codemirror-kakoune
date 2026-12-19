@@ -9,6 +9,30 @@ interface Coord { line: number; column: number }
 interface MenuState { items: KakouneLine[]; anchor: Coord; fg: KakouneFace; bg: KakouneFace; style: string; selected: number }
 interface InfoState { title: KakouneLine; content: KakouneLine[]; anchor: Coord; face: KakouneFace; style: string }
 
+/** One `draw_status` message, as given to `renderStatus`. */
+export interface KakouneStatus {
+  /** Prompt and message, drawn with Kakoune's faces (class `cm-kakoune-status-left`). */
+  left: HTMLElement;
+  /** Mode line: buffer name, cursor, selection count, mode (class `cm-kakoune-status-right`). */
+  right: HTMLElement;
+  /** The prompt text (":", "/"...), empty outside prompts. */
+  prompt: KakouneLine;
+  /** The prompt input or the last message. */
+  content: KakouneLine;
+  /** Cursor position inside `content` while a prompt is open, otherwise -1. */
+  cursorPos: number;
+  modeLine: KakouneLine;
+  /** Default face of the status line. */
+  face: KakouneFace;
+}
+
+export interface KakouneCm5UIOptions {
+  /** Mount the status line here instead of at the bottom of the editor. */
+  statusParent?: HTMLElement;
+  /** Draw the status line yourself; the built-in one is not created. */
+  renderStatus?: (status: KakouneStatus) => void;
+}
+
 const textLength = (line: KakouneLine) => line.reduce((n, a) => n + [...a.contents].length, 0);
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls: string): HTMLElementTagNameMap[K] {
@@ -26,14 +50,26 @@ export class KakouneCm5UI {
   private readonly wrapper: HTMLElement;
   private readonly scroller: HTMLElement;
   private readonly previousScrollerPaddingBottom: string;
+  private readonly renderStatus?: (status: KakouneStatus) => void;
+  /** True while the status line sits in the editor and needs room below the last line. */
+  private readonly statusInPanel: boolean;
   private menu: MenuState | null = null;
   private infoState: InfoState | null = null;
 
-  constructor(private readonly cm: CodeMirror.Editor) {
+  constructor(private readonly cm: CodeMirror.Editor, options: KakouneCm5UIOptions = {}) {
     this.wrapper = cm.getWrapperElement();
     this.scroller = cm.getScrollerElement();
     this.previousScrollerPaddingBottom = this.scroller.style.paddingBottom;
-    this.dom.append(this.promptMenu, this.status);
+    this.renderStatus = options.renderStatus;
+    this.statusInPanel = !options.renderStatus && !options.statusParent;
+    this.dom.append(this.promptMenu);
+    if (this.statusInPanel) {
+      this.dom.append(this.status);
+    } else if (!options.renderStatus && options.statusParent) {
+      // Outside the editor the `.cm-kakoune-wasm` scoped styles no longer apply.
+      this.status.classList.add("cm-kakoune-status-detached");
+      options.statusParent.append(this.status);
+    }
     this.promptMenu.hidden = this.floatingMenu.hidden = this.info.hidden = true;
     this.wrapper.append(this.dom, this.floatingMenu, this.info);
   }
@@ -44,6 +80,7 @@ export class KakouneCm5UI {
 
   destroy() {
     this.dom.remove();
+    this.status.remove();
     this.floatingMenu.remove();
     this.info.remove();
     this.scroller.style.paddingBottom = this.previousScrollerPaddingBottom;
@@ -53,7 +90,7 @@ export class KakouneCm5UI {
     const p = msg.params as never[];
     switch (msg.method) {
       case "draw_status":
-        return this.drawStatus(p[0], p[1], p[3], p[4]);
+        return this.drawStatus(p[0], p[1], p[2], p[3], p[4]);
       case "menu_show":
         this.menu = { items: p[0], anchor: p[1], fg: p[2], bg: p[3], style: p[4], selected: -1 };
         return this.drawMenu();
@@ -86,13 +123,24 @@ export class KakouneCm5UI {
   }
 
   private syncBottomReserve() {
+    if (!this.statusInPanel) return;
     const h = this.status.offsetHeight;
     if (h > 0) this.scroller.style.paddingBottom = `${h}px`;
   }
 
-  private drawStatus(prompt: KakouneLine, content: KakouneLine, modeLine: KakouneLine, face: KakouneFace) {
+  private drawStatus(
+    prompt: KakouneLine,
+    content: KakouneLine,
+    cursorPos: number,
+    modeLine: KakouneLine,
+    face: KakouneFace,
+  ) {
     const left = this.line([...prompt, ...content], face, "cm-kakoune-status-left");
     const right = this.line(modeLine, face, "cm-kakoune-status-right");
+    if (this.renderStatus) {
+      this.renderStatus({ left, right, prompt, content, cursorPos, modeLine, face });
+      return;
+    }
     Object.assign(this.status.style, faceStyle(face));
     this.status.replaceChildren(left, right);
     this.syncBottomReserve();

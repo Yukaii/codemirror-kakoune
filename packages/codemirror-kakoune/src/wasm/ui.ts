@@ -9,6 +9,59 @@ interface Coord { line: number; column: number }
 interface MenuState { items: KakouneLine[]; anchor: Coord; fg: KakouneFace; bg: KakouneFace; style: string; selected: number }
 interface InfoState { title: KakouneLine; content: KakouneLine[]; anchor: Coord; face: KakouneFace; style: string }
 
+/** One `draw_status` message, as given to `renderStatus`. */
+export interface KakouneStatus {
+  /** Prompt and message, drawn with Kakoune's faces (class `cm-kakoune-status-left`). */
+  left: HTMLElement;
+  /** Mode line: buffer name, cursor, selection count, mode (class `cm-kakoune-status-right`). */
+  right: HTMLElement;
+  /** The prompt text (":", "/"...), empty outside prompts. */
+  prompt: KakouneLine;
+  /** The prompt input or the last message. */
+  content: KakouneLine;
+  /** Cursor position inside `content` while a prompt is open, otherwise -1. */
+  cursorPos: number;
+  modeLine: KakouneLine;
+  /** Default face of the status line. */
+  face: KakouneFace;
+}
+
+export interface KakouneUIOptions {
+  /** Mount the status line here instead of at the bottom of the editor. */
+  statusParent?: HTMLElement;
+  /** Draw the status line yourself; the built-in one is not created. */
+  renderStatus?: (status: KakouneStatus) => void;
+}
+
+const DETACHED_STYLE_ATTR = "data-kakoune-wasm-status";
+
+// The editor's base theme is scoped to the editor, so a status line mounted
+// elsewhere gets its layout from a document-level style instead.
+const DETACHED_CSS = `
+.cm-kakoune-status.cm-kakoune-status-detached {
+  display: flex;
+  justify-content: space-between;
+  gap: 1ch;
+  padding: 0 0.5ch;
+  overflow: hidden;
+  min-width: 0;
+  font-family: monospace;
+  white-space: pre;
+  line-height: 1.4;
+}
+.cm-kakoune-status-detached .cm-kakoune-status-left,
+.cm-kakoune-status-detached .cm-kakoune-status-right { overflow: hidden; text-overflow: ellipsis; }
+.cm-kakoune-status-detached .cm-kakoune-status-right { flex-shrink: 0; }
+`;
+
+function ensureDetachedStyles(doc: Document) {
+  if (!doc.head || doc.head.querySelector(`style[${DETACHED_STYLE_ATTR}]`)) return;
+  const style = doc.createElement("style");
+  style.setAttribute(DETACHED_STYLE_ATTR, "");
+  style.textContent = DETACHED_CSS;
+  doc.head.append(style);
+}
+
 const textLength = (line: KakouneLine) => line.reduce((n, a) => n + [...a.contents].length, 0);
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls: string): HTMLElementTagNameMap[K] {
@@ -24,11 +77,22 @@ export class KakouneUI implements Panel {
   private readonly promptMenu = el("div", "cm-kakoune-prompt-menu");
   private readonly floatingMenu = el("div", "cm-kakoune-menu");
   private readonly info = el("div", "cm-kakoune-info");
+  private readonly renderStatus?: (status: KakouneStatus) => void;
   private menu: MenuState | null = null;
   private infoState: InfoState | null = null;
 
-  constructor(private readonly view: EditorView) {
-    this.dom.append(this.promptMenu, this.status);
+  constructor(private readonly view: EditorView, options: KakouneUIOptions = {}) {
+    this.renderStatus = options.renderStatus;
+    this.dom.append(this.promptMenu);
+    if (options.renderStatus) {
+      // Drawn by the caller: no status element at all.
+    } else if (options.statusParent) {
+      ensureDetachedStyles(options.statusParent.ownerDocument);
+      this.status.classList.add("cm-kakoune-status-detached");
+      options.statusParent.append(this.status);
+    } else {
+      this.dom.append(this.status);
+    }
     this.promptMenu.hidden = this.floatingMenu.hidden = this.info.hidden = true;
   }
 
@@ -38,6 +102,7 @@ export class KakouneUI implements Panel {
   }
 
   destroy() {
+    this.status.remove();
     this.floatingMenu.remove();
     this.info.remove();
   }
@@ -45,7 +110,7 @@ export class KakouneUI implements Panel {
   handle(msg: KakouneUIMessage) {
     const p = msg.params as never[];
     switch (msg.method) {
-      case "draw_status": return this.drawStatus(p[0], p[1], p[3], p[4]);
+      case "draw_status": return this.drawStatus(p[0], p[1], p[2], p[3], p[4]);
       case "menu_show":
         this.menu = { items: p[0], anchor: p[1], fg: p[2], bg: p[3], style: p[4], selected: -1 };
         return this.drawMenu();
@@ -77,9 +142,19 @@ export class KakouneUI implements Panel {
     return div;
   }
 
-  private drawStatus(prompt: KakouneLine, content: KakouneLine, modeLine: KakouneLine, face: KakouneFace) {
+  private drawStatus(
+    prompt: KakouneLine,
+    content: KakouneLine,
+    cursorPos: number,
+    modeLine: KakouneLine,
+    face: KakouneFace,
+  ) {
     const left = this.line([...prompt, ...content], face, "cm-kakoune-status-left");
     const right = this.line(modeLine, face, "cm-kakoune-status-right");
+    if (this.renderStatus) {
+      this.renderStatus({ left, right, prompt, content, cursorPos, modeLine, face });
+      return;
+    }
     Object.assign(this.status.style, faceStyle(face));
     this.status.replaceChildren(left, right);
   }
