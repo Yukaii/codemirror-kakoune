@@ -45,15 +45,18 @@ shellButton.addEventListener("click", () => {
   location.reload();
 });
 
+// Only fetched when the shell is on: kakoune-wasm leaves the shell build out otherwise.
+const shellBuild = () => import("kakoune-wasm/shell");
+
 // One Kakoune server for the page; each editor is a client of it, so they
 // share registers, options and hooks like `kak -c` sessions do.
-const engine = await KakouneEngine.load({ kakrc: true, userKakrc, shell });
+const engine = await KakouneEngine.load({ kakrc: true, userKakrc, shell, shellBuild });
 
 document.querySelector("#kakrc-button")!.addEventListener("click", () => {
   void openKakrcDialog({
     initial: userKakrc,
     // With the shell on, %sh{} lines are checked for real instead of skipped.
-    check: { shell },
+    check: { shell, shellBuild },
     onSave: (kakrc) => {
       if (kakrc.trim()) localStorage.setItem(KAKRC_KEY, kakrc);
       else localStorage.removeItem(KAKRC_KEY);

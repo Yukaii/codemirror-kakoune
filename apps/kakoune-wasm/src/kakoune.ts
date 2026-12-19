@@ -41,7 +41,7 @@ export class Kakoune {
 
   static async start(opts: KakouneOptions): Promise<Kakoune> {
     let kak: Kakoune | undefined;
-    const mod = await loadKakouneModule({ shell: !!opts.shell }) as KakouneModule & AsyncExports;
+    const mod = await loadKakouneModule({ shell: !!opts.shell, shellBuild: () => import("kakoune-wasm/shell") }) as KakouneModule & AsyncExports;
     mod.kakShell = opts.shell;
     mod.onKakouneMessage = (text: string) => {
       // One call per message, but be lenient about batching.

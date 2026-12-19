@@ -2,9 +2,12 @@
 // every shell command really suspends Kakoune (run `pnpm build` first).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { KakouneEngine, checkKakrc, shellSupported } from "../dist/index.js";
+import { readFileSync } from "node:fs";
+import { KakouneEngine, checkKakrc, loadKakouneModule, shellSupported } from "../dist/index.js";
 
 const quiet = { print: () => {}, printErr: () => {} };
+// By package name, so the "exports" entry is what's tested.
+const shellBuild = () => import("kakoune-wasm/shell");
 const delay = (ms) => new Promise((r) => setTimeout(r, ms));
 const calls = [];
 
@@ -57,7 +60,7 @@ const read = (engine, path) => engine.module.FS.readFile(path, { encoding: "utf8
 
 // Disposed after each test, even a failing one (its timers would keep node alive).
 async function load(t, options) {
-  const engine = await KakouneEngine.load({ ...quiet, shell: fakeShell, ...options });
+  const engine = await KakouneEngine.load({ ...quiet, shell: fakeShell, shellBuild, ...options });
   t.after(() => engine.dispose());
   return engine;
 }
@@ -111,7 +114,31 @@ test("a %sh{} in the kakrc runs at start up", { skip }, async (t) => {
 });
 
 test("checkKakrc with a shell runs %sh{} instead of commenting it out", { skip }, async () => {
-  const report = await checkKakrc("set-option global tabstop %sh{echo 3}\nevaluate-commands %sh{explode}\n", { shell: fakeShell });
+  const report = await checkKakrc("set-option global tabstop %sh{echo 3}\nevaluate-commands %sh{explode}\n", { shell: fakeShell, shellBuild });
   assert.deepEqual(report.units.map((u) => u.status), ["ok", "failed"]);
   assert.match(report.units[1].error, /the VM is gone/);
+});
+
+test("a shell without shellBuild is a clear error, before anything is loaded", async () => {
+  const message = /Pass `shellBuild: \(\) => import\("kakoune-wasm\/shell"\)`/;
+  await assert.rejects(KakouneEngine.load({ ...quiet, shell: fakeShell }), message);
+  await assert.rejects(loadKakouneModule({ ...quiet, shell: true }), message);
+  await assert.rejects(checkKakrc("echo hi", { shell: fakeShell }), message);
+});
+
+test("the main entry never imports the shell build, so bundlers leave it out", () => {
+  // Every module reachable from dist/index.js through relative imports.
+  const seen = new Set();
+  const visit = (url) => {
+    if (seen.has(url.href)) return;
+    seen.add(url.href);
+    if (!url.pathname.endsWith(".js")) return;
+    const source = readFileSync(url, "utf8");
+    for (const [, spec] of source.matchAll(/\b(?:from|import)\s*\(?\s*["'](\.{1,2}\/[^"']+)["']/g)) visit(new URL(spec, url));
+  };
+  visit(new URL("../dist/index.js", import.meta.url));
+  const reached = [...seen].map((href) => href.slice(href.indexOf("/dist/") + 1));
+  assert.ok(reached.includes("dist/wasm/kak.mjs"), reached.join(", "));
+  assert.ok(!reached.some((path) => path.includes("wasm-shell")), reached.join(", "));
+  assert.ok(!reached.includes("dist/shell.js"));
 });

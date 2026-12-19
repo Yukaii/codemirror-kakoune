@@ -68,6 +68,19 @@ export interface ShellResult {
 /** Runs Kakoune's shell commands, e.g. in a Linux VM such as unkernel. */
 export type KakouneShell = (request: ShellRequest) => Promise<ShellResult>;
 
+/** The Emscripten factory of a Kakoune build. */
+export type KakouneFactory = (moduleArg: object) => Promise<unknown>;
+
+/**
+ * Loads the shell build of Kakoune: `() => import("kakoune-wasm/shell")`.
+ * A function, so that bundlers keep the build in a chunk of its own that is
+ * only fetched when a shell is used.
+ */
+export type ShellBuildLoader = () => Promise<{ default: KakouneFactory }>;
+
+const SHELL_BUILD_MISSING =
+  'kakoune-wasm: a shell needs the shell build, which is its own entry point. Pass `shellBuild: () => import("kakoune-wasm/shell")` along with `shell`.';
+
 /** Whether this runtime can run the shell build (JSPI). */
 export function shellSupported(): boolean {
   return typeof (WebAssembly as { Suspending?: unknown }).Suspending === "function";
@@ -109,17 +122,22 @@ export interface LoadOptions {
   /**
    * Load the shell build: %sh{}, |, ! and $ call `Module.kakShell`, and every
    * export may suspend (JSPI) and return a Promise. Needs
-   * `WebAssembly.Suspending` ({@link shellSupported}).
+   * `WebAssembly.Suspending` ({@link shellSupported}) and `shellBuild`.
    */
   shell?: boolean;
+  /** Where the shell build comes from: `() => import("kakoune-wasm/shell")`. Needed with `shell`. */
+  shellBuild?: ShellBuildLoader;
 }
 
 /** Instantiate the Kakoune WebAssembly module. `main` has not run yet. */
 export async function loadKakouneModule(options: LoadOptions = {}): Promise<KakouneModule> {
-  // The shell build is only fetched when asked for.
-  const factory: (moduleArg: object) => Promise<unknown> = options.shell
-    ? (await import("./wasm-shell/kak.mjs")).default
-    : createKakoune;
+  // The shell build is not imported here, so that bundlers leave it out of apps
+  // that never use a shell; the host hands over a loader for it.
+  let factory: KakouneFactory = createKakoune;
+  if (options.shell) {
+    if (!options.shellBuild) throw new Error(SHELL_BUILD_MISSING);
+    factory = (await options.shellBuild()).default;
+  }
   return (await factory({
     print: options.print ?? ((s: string) => console.log("[kak]", s)),
     printErr: options.printErr ?? ((s: string) => console.warn("[kak]", s)),

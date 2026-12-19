@@ -9,7 +9,8 @@
       "codemirror-kakoune-cm5": ["../../packages/codemirror-kakoune-cm5/src"],
       "codemirror-kakoune-cm5/wasm": ["../../packages/codemirror-kakoune-cm5/src/wasm/index.ts"],
       "kakoune-core-js": ["../../packages/kakoune-core/src"],
-      "kakoune-wasm": ["../../packages/kakoune-wasm/src"]
+      "kakoune-wasm": ["../../packages/kakoune-wasm/src"],
+      "kakoune-wasm/shell": ["../../packages/kakoune-wasm/src/shell.ts"]
     }
   },
   "include": ["main.ts", "wasm/main.ts", "global.d.ts", "vite-env.d.ts"]

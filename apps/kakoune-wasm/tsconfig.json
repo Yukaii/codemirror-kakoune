@@ -7,6 +7,9 @@
     "paths": {
       "kakoune-wasm": [
         "../../packages/kakoune-wasm/src/index.ts"
+      ],
+      "kakoune-wasm/shell": [
+        "../../packages/kakoune-wasm/src/shell.ts"
       ]
     }
   },

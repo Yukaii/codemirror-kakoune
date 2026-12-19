@@ -8,6 +8,7 @@
       "codemirror-kakoune": ["../../packages/codemirror-kakoune/src/index.ts"],
       "codemirror-kakoune/wasm": ["../../packages/codemirror-kakoune/src/wasm/index.ts"],
       "kakoune-wasm": ["../../packages/kakoune-wasm/src/index.ts"],
+      "kakoune-wasm/shell": ["../../packages/kakoune-wasm/src/shell.ts"],
       "codemirror-kakoune-cm5": ["../../packages/codemirror-kakoune-cm5/src/index.ts"],
       "kakoune-core-js": ["../../packages/kakoune-core/src/index.ts"]
     }

@@ -48,11 +48,14 @@ const kak = await Kakoune.start({
 });
 loading.hidden = true;
 
+// Only fetched when the shell is on: kakoune-wasm leaves the shell build out otherwise.
+const shellBuild = () => import("kakoune-wasm/shell");
+
 // --- kakrc import ----------------------------------------------------------
 document.querySelector("#kakrc-button")!.addEventListener("click", () => {
   void openKakrcDialog({
     initial: kak.readHomeFile(".config/kak/kakrc"),
-    check: { shell },
+    check: { shell, shellBuild },
     onSave: async (kakrc) => {
       await kak.writeHomeFile(".config/kak/kakrc", kakrc);
       location.reload();
