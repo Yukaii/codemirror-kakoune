@@ -22,6 +22,18 @@ export function resolveColor(color: KakouneColor | undefined, fallback: string):
   return named ? `var(--kak-${color}, ${named})` : fallback;
 }
 
+/**
+ * Fallback colors for the surfaces of Kakoune's UI (status line, menus, info
+ * boxes): what a "default" face color becomes there. A host themes these
+ * surfaces from CSS by setting the variables, e.g.
+ * `.cm-kakoune-info { --kak-face-bg: white }`, since the inline face style
+ * would win over a plain `background` rule.
+ */
+export const KAKOUNE_SURFACE_COLORS: { fg: string; bg: string } = {
+  fg: "var(--kak-face-fg, inherit)",
+  bg: "var(--kak-face-bg, transparent)",
+};
+
 /** Inline style for a face; "default" colors fall back to `base` (then `fallback`). */
 export function faceStyle(
   face: KakouneFace,
@@ -32,8 +44,11 @@ export function faceStyle(
   let bg = resolveColor(face.bg, resolveColor(base?.bg, fallback.bg));
   const attrs = face.attributes ?? [];
   if (attrs.includes("reverse")) {
-    // "inherit"/"transparent" cannot be swapped meaningfully; use the editor colors.
-    [fg, bg] = [bg === "transparent" ? "var(--kak-default-bg, Canvas)" : bg, fg === "inherit" ? "var(--kak-default-fg, CanvasText)" : fg];
+    // A default color cannot be swapped meaningfully; use the editor colors.
+    [fg, bg] = [
+      bg === fallback.bg ? "var(--kak-default-bg, Canvas)" : bg,
+      fg === fallback.fg ? "var(--kak-default-fg, CanvasText)" : fg,
+    ];
   }
   const decorations: string[] = [];
   if (attrs.some((a) => a.endsWith("underline"))) decorations.push("underline");

@@ -39,4 +39,4 @@ export {
   type KakrcUnitStatus,
 } from "./kakrc.js";
 export { openKakrcDialog, type KakrcDialogOptions } from "./kakrc-dialog.js";
-export { resolveColor, faceStyle, KAKOUNE_PALETTE } from "./faces.js";
+export { resolveColor, faceStyle, KAKOUNE_PALETTE, KAKOUNE_SURFACE_COLORS } from "./faces.js";

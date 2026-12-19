@@ -104,6 +104,36 @@ kakouneWasm(editor, {
 
 `handle.mode` and `handle.selections` give the current values at any time.
 
+While Kakoune is attached, the editor's `selectionsMayTouch` option is on, so that
+selections next to each other stay apart like in Kakoune; `handle.destroy()`
+restores the previous value. Keep this in mind if your own code relies on
+CodeMirror merging touching selections.
+
+### Theming Kakoune's UI
+
+Kakoune's faces color the status line, menus and info boxes as inline styles.
+A named color uses `var(--kak-<name>, …)`, so CSS can remap the terminal palette
+(`--kak-blue`, `--kak-bright-black`…). A `default` color on a surface uses
+`var(--kak-face-fg, inherit)` / `var(--kak-face-bg, transparent)`, so a surface
+can get colors from CSS without a colorscheme. An inline face style wins over a
+plain `background` rule, so set these variables instead:
+
+```css
+.cm-kakoune-info, .cm-kakoune-menu, .cm-kakoune-prompt-menu { --kak-face-bg: white; --kak-face-fg: #333; }
+.cm-kakoune-status { --kak-face-bg: #f4f4f4; }
+```
+
+| Variable | Default | Used for |
+|---|---|---|
+| `--kak-face-fg` / `--kak-face-bg` | `inherit` / `transparent` | `default` face colors of a surface (status line, menus, info box) |
+| `--kak-<color>` | Tomorrow Night palette | named Kakoune colors (`--kak-blue`, `--kak-bright-white`…) |
+| `--kak-default-fg` / `--kak-default-bg` | `CanvasText` / `Canvas` | `default` colors swapped by `+r` (reverse) |
+| `--kak-font` | `monospace` | font of the panel, menus, info boxes and a detached status line |
+| `--kak-line-height` | `1.4` | their line height |
+| `--kak-selection`, `--kak-cursor`, `--kak-cursor-secondary`, `--kak-insert-cursor` | | selections and cursors in the buffer |
+
+With `statusParent`, set `--kak-font: inherit` on your bar to use its font.
+
 ---
 
 ## Key Features
