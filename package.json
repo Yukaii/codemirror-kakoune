@@ -9,7 +9,7 @@
     "build": "pnpm --filter kakoune-core-js build && pnpm --filter kakoune-wasm build && pnpm --filter codemirror-kakoune build && pnpm build:playground && pnpm --filter obsidian-kakoune build && pnpm build:cm5 && pnpm build:extension",
     "build:lib": "pnpm --filter kakoune-core-js build && pnpm --filter kakoune-wasm build && pnpm --filter codemirror-kakoune build && pnpm --filter codemirror-kakoune-cm5 build",
     "build:playground": "pnpm --filter kakoune-wasm wasm && pnpm --filter playground build",
-    "build:cm5": "pnpm --filter kakoune-core-js build && pnpm --filter codemirror-kakoune-cm5 build && pnpm --filter playground-cm5 build",
+    "build:cm5": "pnpm --filter kakoune-core-js build && pnpm --filter kakoune-wasm build && pnpm --filter codemirror-kakoune-cm5 build && pnpm --filter playground-cm5 build",
     "build:extension": "pnpm --filter kakoune-core-js build && pnpm --filter kakoune-wasm build && pnpm --filter codemirror-kakoune build && pnpm --filter codemirror-kakoune-cm5 build && pnpm --filter browser-kakoune build",
     "build:obsidian": "pnpm --filter obsidian-kakoune build",
     "test": "pnpm --filter kakoune-core-js test && pnpm --filter codemirror-kakoune test && pnpm --filter codemirror-kakoune-cm5 test && pnpm --filter browser-kakoune test && pnpm --filter kakoune-wasm test",

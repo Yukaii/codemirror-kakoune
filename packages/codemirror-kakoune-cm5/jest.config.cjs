@@ -19,7 +19,8 @@ module.exports = {
   setupFilesAfterEnv: ["<rootDir>/test/setup.ts"],
   moduleFileExtensions: ["ts", "js", "json"],
   moduleNameMapper: {
-    "^kakoune-core-js$": "<rootDir>/../kakoune-core/src/index.ts"
+    "^kakoune-core-js$": "<rootDir>/../kakoune-core/src/index.ts",
+    "^kakoune-wasm$": "<rootDir>/../kakoune-wasm/src/index.ts"
   },
   clearMocks: true
 };
