@@ -1,3 +1,4 @@
+import { indentUnit } from "@codemirror/language";
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { EditorSelection, EditorState } from "@codemirror/state";
@@ -157,7 +158,7 @@ function runFixture(fixture: KakouneParityFixture): { doc: string; selection: { 
       state: EditorState.create({
         doc: parsed.text,
         selection: EditorSelection.create(parsed.selection.map(range => EditorSelection.range(range.anchor, range.head)), 0),
-        extensions: [kakoune()]
+        extensions: [kakoune(), indentUnit.of("    ")] // like Kakoune's default indentwidth
       }),
       parent
     });

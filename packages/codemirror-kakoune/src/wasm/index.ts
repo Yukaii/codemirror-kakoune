@@ -54,6 +54,7 @@ import {
   type KakouneUIMessage,
 } from "kakoune-wasm";
 import { compositionObserver, isComposedInput, refuseInput } from "../composition.js";
+import type { KakouneHistory } from "../history.js";
 import { PromptInput } from "./prompt-input.js";
 import {
   charAfter,
@@ -76,13 +77,8 @@ export {
   type KakouneSelections,
   type KakouneShell,
 } from "kakoune-wasm";
+export type { KakouneHistory } from "../history.js";
 export type { KakouneStatus } from "./ui.js";
-
-/** Undo and redo of the host; return false when there was nothing to undo or redo. */
-export interface KakouneHistory {
-  undo: (view: EditorView) => boolean | void;
-  redo: (view: EditorView) => boolean | void;
-}
 
 export interface KakouneWasmOptions {
   /**
@@ -1030,8 +1026,8 @@ const drawnClass = EditorView.editorAttributes.compute([kakouneModeField], (stat
 const selectionTheme = EditorView.baseTheme({
   // In place of CodeMirror's selections and cursors. A base theme applies to
   // every editor of the page, hence the class.
-  "&.cm-kakoune-drawn .cm-selectionLayer, &.cm-kakoune-drawn .cm-cursorLayer": { display: "none" },
-  "&.cm-kakoune-drawn .cm-content": { caretColor: "transparent" },
+  "&:where(.cm-kakoune-drawn) .cm-selectionLayer, &:where(.cm-kakoune-drawn) .cm-cursorLayer": { display: "none" },
+  "&:where(.cm-kakoune-drawn) .cm-content": { caretColor: "transparent" },
   ".cm-kakoune-selection": { backgroundColor: "var(--kak-selection, rgba(129, 162, 190, 0.3))" },
   ".cm-kakoune-cursor": {
     backgroundColor: "var(--kak-cursor-secondary, rgba(129, 162, 190, 0.6))",

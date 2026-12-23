@@ -1,5 +1,7 @@
 import { type ChangeDesc, Facet, StateEffect, type StateEffectType, StateField, type EditorState } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
+import { redo, undo } from "@codemirror/commands";
+import type { KakouneHistory } from "./history.js";
 
 /** The active editing mode in Kakoune-style modal editing. */
 export type KakouneMode = "select" | "insert";
@@ -152,6 +154,18 @@ export type ExecuteCommandCallback = (
 export interface KakouneOptions {
   /** Initial mode when the editor is created. Defaults to `"select"`. */
   initialMode?: KakouneMode;
+  /**
+   * What `u` and `U` do, e.g. the undo of a collaborative editor. The extension
+   * then adds no `history()` of its own; with `{ undo, redo }` of
+   * `@codemirror/commands`, add one yourself. Default: CodeMirror's history.
+   */
+  history?: KakouneHistory;
+  /**
+   * Draw the selections and the block cursor. Set it to false to draw them
+   * yourself, e.g. with `drawSelection()`; the editor's `data-kakoune-mode`
+   * attribute has the mode. Default true.
+   */
+  drawSelection?: boolean;
   /** Callback for displaying pending key sequences and available bindings. */
   onWhichKey?: WhichKeyCallback;
   /** Callback when `gf` (goto file) is triggered. */
@@ -171,6 +185,13 @@ export interface KakouneOptions {
 export const kakouneWhichKeyFacet: Facet<WhichKeyCallback, WhichKeyCallback | null> = Facet.define<WhichKeyCallback, WhichKeyCallback | null>({
   combine(values) {
     return values.length > 0 ? values[values.length - 1] : null;
+  }
+});
+
+/** Facet for the host's undo and redo; CodeMirror's by default. */
+export const kakouneHistoryFacet: Facet<KakouneHistory, KakouneHistory> = Facet.define<KakouneHistory, KakouneHistory>({
+  combine(values) {
+    return values.length > 0 ? values[values.length - 1] : { undo, redo };
   }
 });
 

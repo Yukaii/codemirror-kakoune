@@ -1,5 +1,6 @@
-import { EditorSelection, type SelectionRange, type Text } from "@codemirror/state";
-import { redo, undo, isolateHistory } from "@codemirror/commands";
+import { countColumn, EditorSelection, type SelectionRange, type Text } from "@codemirror/state";
+import { isolateHistory } from "@codemirror/commands";
+import { getIndentUnit, indentString, indentUnit } from "@codemirror/language";
 import { EditorView } from "@codemirror/view";
 import type { KakouneBinding } from "./keys.js";
 import {
@@ -68,6 +69,7 @@ import {
   setKakouneLastSelectEffect,
   setKakounePipePromptEffect,
   kakouneGotoFileFacet,
+  kakouneHistoryFacet,
   kakouneGotoBufferFacet,
   kakounePipeFacet,
   kakouneExecuteCommandFacet,
@@ -819,6 +821,12 @@ function areSelectionsEqual(a: Array<{ anchor: number; head: number }>, b: reado
   return a.every((ra, i) => ra.anchor === b[i].anchor && ra.head === b[i].head);
 }
 
+function stepHistory(view: EditorView, kind: "undo" | "redo", count: number = 1): boolean {
+  const history = view.state.facet(kakouneHistoryFacet);
+  for (let i = 0; i < count && history[kind](view) !== false; i += 1);
+  return true;
+}
+
 function undoSelection(view: EditorView): boolean {
   const kakoune = view.state.field(kakouneStateField);
   const { selectionHistory, selectionHistoryIndex } = kakoune;
@@ -917,7 +925,6 @@ function indentSelectedLines(view: EditorView, indent: boolean, count: number = 
   }
 
   const sortedLines = Array.from(lineNumbers).sort((a, b) => a - b);
-  const tabSize = 4;
   const changes: Array<{ from: number; to: number; insert: string }> = [];
 
   for (const lineNum of sortedLines) {
@@ -927,34 +934,19 @@ function indentSelectedLines(view: EditorView, indent: boolean, count: number = 
     }
 
     if (indent) {
-      changes.push({
-        from: line.from,
-        to: line.from,
-        insert: " ".repeat(tabSize * count)
-      });
-    } else {
-      // Deindent: remove up to tabSize * count spaces or tabs from start of line
-      let spacesToRemove = tabSize * count;
-      let pos = line.from;
-      while (spacesToRemove > 0 && pos < line.to) {
-        const ch = state.doc.sliceString(pos, pos + 1);
-        if (ch === " ") {
-          spacesToRemove -= 1;
-          pos += 1;
-        } else if (ch === "\t") {
-          spacesToRemove -= tabSize;
-          pos += 1;
-        } else {
-          break;
-        }
+      changes.push({ from: line.from, to: line.from, insert: state.facet(indentUnit).repeat(count) });
+      continue;
+    }
+
+    const space = /^\s*/.exec(line.text)![0];
+    const columns = countColumn(space, state.tabSize);
+    if (columns > 0) {
+      const insert = indentString(state, Math.max(0, columns - getIndentUnit(state) * count));
+      let keep = 0;
+      while (keep < space.length && space[keep] === insert[keep]) {
+        keep += 1;
       }
-      if (pos > line.from) {
-        changes.push({
-          from: line.from,
-          to: pos,
-          insert: ""
-        });
-      }
+      changes.push({ from: line.from + keep, to: line.from + space.length, insert: insert.slice(keep) });
     }
   }
 
@@ -2503,8 +2495,8 @@ function buildSelectBindings(): KakouneBinding[] {
     { keys: ["<A-p>"], run: view => pasteAllRegister(view, "after"), description: "Paste all after" },
     { keys: ["<A-P>"], run: view => pasteAllRegister(view, "before"), description: "Paste all before" },
     { keys: ["<A-R>"], run: view => pasteAllRegister(view, "replace"), description: "Paste all replace" },
-    { keys: ["u"], run: view => undo(view), description: "Undo" },
-    { keys: ["U"], run: view => redo(view), description: "Redo" },
+    { keys: ["u"], run: (view, _arg, count) => stepHistory(view, "undo", count), description: "Undo" },
+    { keys: ["U"], run: (view, _arg, count) => stepHistory(view, "redo", count), description: "Redo" },
     { keys: ["<A-u>"], run: view => undoSelection(view), description: "Undo selection change" },
     { keys: ["<A-U>"], run: view => redoSelection(view), description: "Redo selection change" },
     { keys: ["<C-o>"], run: (view, _arg, count) => jumpBackward(view, count ?? 1), description: "Jump back in history" },

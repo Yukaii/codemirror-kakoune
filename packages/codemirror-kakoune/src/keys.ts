@@ -313,6 +313,11 @@ export class KakouneKeyProcessor {
     this.viewLock = false;
   }
 
+  /** Returns `true` while a `:` prompt is open. */
+  isCommandPromptOpen(): boolean {
+    return this.commandPrompt !== null;
+  }
+
   /** Returns `true` when lock view mode (`V`) is active. */
   isViewLocked(): boolean {
     return this.viewLock;

@@ -1,3 +1,4 @@
+import { indentUnit } from "@codemirror/language";
 import { EditorSelection, EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { kakoune, getKakouneState, setKakouneNamedRegistersEffect, setKakouneSelectionHistoryEffect } from "../../src";
@@ -199,7 +200,7 @@ export function runKakouneFixture(input: KakouneFixtureInput): KakouneFixtureRes
       state: EditorState.create({
         doc,
         selection: initialSelection,
-        extensions: [kakoune()]
+        extensions: [kakoune(), indentUnit.of("    ")] // like Kakoune's default indentwidth
       }),
       parent
     });

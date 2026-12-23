@@ -47,6 +47,21 @@ const view = new EditorView({
 });
 ```
 
+### Using your own undo and selection drawing
+
+```typescript
+import { redo, undo } from "@codemirror/commands"; // or those of a collaborative editor
+
+kakoune({
+  history: { undo, redo }, // for `u` and `U`; kakoune() then adds no history() itself
+  drawSelection: false     // no selections and no block cursor from kakoune()
+});
+```
+
+With `drawSelection: false`, add `drawSelection()` or your own; the editor's `data-kakoune-mode`
+attribute (`select` or `insert`) helps to style the cursor. `<` and `>` follow CodeMirror's
+`indentUnit`.
+
 ---
 
 ## Real Kakoune (WebAssembly)
