@@ -1,4 +1,4 @@
-import { countColumn, EditorSelection, type SelectionRange, type Text } from "@codemirror/state";
+import { countColumn, EditorSelection, StateEffect, StateField, type SelectionRange, type Text } from "@codemirror/state";
 import { isolateHistory } from "@codemirror/commands";
 import { getIndentUnit, indentString, indentUnit } from "@codemirror/language";
 import { EditorView } from "@codemirror/view";
@@ -585,7 +585,36 @@ export function reportUnavailable(view: EditorView, key: string): void {
   setCommandError(view, `'${key}' is not available in this editor`);
 }
 
-const pipeKeys = { "pipe": "|", "pipe-to": "<a-|>" };
+type PipeMode = "pipe" | "pipe-to";
+type TextRange = { from: number; to: number };
+
+const pipeKeys: Record<PipeMode, string> = { "pipe": "|", "pipe-to": "<a-|>" };
+
+/** Where the output of a pipe command goes; `null` when it is done. */
+const setPendingPipeEffect = StateEffect.define<{ id: object; ranges: readonly TextRange[] | null }>();
+
+/** The pipe commands whose output is still to come, with ranges that follow the text. Added by the first one. */
+const pendingPipesField = StateField.define<ReadonlyArray<{ id: object; ranges: readonly TextRange[] }>>({
+  create: () => [],
+  update(pipes, tr) {
+    if (tr.docChanged && pipes.length > 0) {
+      pipes = pipes.map(({ id, ranges }) => ({
+        id,
+        ranges: ranges.map(range => {
+          const from = tr.changes.mapPos(range.from, 1);
+          return { from, to: Math.max(from, tr.changes.mapPos(range.to, -1)) };
+        })
+      }));
+    }
+    for (const effect of tr.effects) {
+      if (effect.is(setPendingPipeEffect)) {
+        const { id, ranges } = effect.value;
+        pipes = ranges ? [...pipes, { id, ranges }] : pipes.filter(pipe => pipe.id !== id);
+      }
+    }
+    return pipes;
+  }
+});
 
 /** Opens the prompt for a pipe command, if the host runs those. */
 export function openPipePrompt(view: EditorView, mode: "pipe" | "pipe-to", register?: string): boolean {
@@ -639,17 +668,51 @@ export function commitPipePrompt(view: EditorView): boolean {
     return true;
   }
 
-  const res = onPipe({ command: cmd, inputs, mode: prompt.mode, register: prompt.register }, view);
-  if (Array.isArray(res) && prompt.mode === "pipe") {
-    const changes = ranges.map((range, index) => {
-      const from = Math.min(range.from, range.to);
-      const to = Math.max(range.from, range.to);
-      const insert = res[index] ?? "";
-      return { from, to, insert };
-    });
-    view.dispatch({ changes });
+  const output = onPipe({ command: cmd, inputs, mode: prompt.mode, register: prompt.register }, view);
+  if (output && "then" in output) {
+    void finishPipe(view, prompt.mode, ranges, inputs, output);
+  } else {
+    replaceRanges(view, prompt.mode, ranges, output);
   }
   return true;
+}
+
+function replaceRanges(view: EditorView, mode: PipeMode, ranges: readonly TextRange[], output: string[] | undefined): void {
+  if (Array.isArray(output) && mode === "pipe") {
+    view.dispatch({ changes: ranges.map(({ from, to }, index) => ({ from, to, insert: output[index] ?? "" })) });
+  }
+}
+
+/** Does what is left of a pipe command when its output comes later. */
+async function finishPipe(
+  view: EditorView, mode: PipeMode, ranges: readonly TextRange[], inputs: string[], output: Promise<string[] | undefined>
+): Promise<void> {
+  const id = {};
+  if (!view.state.field(pendingPipesField, false)) {
+    view.dispatch({ effects: StateEffect.appendConfig.of(pendingPipesField) });
+  }
+  view.dispatch({ effects: setPendingPipeEffect.of({ id, ranges }) });
+  let texts: string[] | undefined;
+  let error: string | null = null;
+  try {
+    texts = await output;
+  } catch (reason) {
+    error = reason instanceof Error ? reason.message : String(reason);
+  }
+  const current = view.state.field(pendingPipesField, false)?.find(pipe => pipe.id === id)?.ranges;
+  // Without them, the editor has another document.
+  if (!current) {
+    return;
+  }
+  view.dispatch({ effects: setPendingPipeEffect.of({ id, ranges: null }) });
+  if (error === null && texts && mode === "pipe" && current.some(({ from, to }, index) => view.state.sliceDoc(from, to) !== inputs[index])) {
+    error = `'${pipeKeys[mode]}' changed nothing: the selected text is no longer the same`;
+  }
+  if (error === null) {
+    replaceRanges(view, mode, current, texts);
+  } else {
+    setCommandError(view, error);
+  }
 }
 
 function getTargetFilename(view: EditorView): string {
@@ -779,7 +842,7 @@ export function handlePipePromptKey(view: EditorView, key: string): boolean {
     return true;
   }
 
-  if (key.length === 1 && !key.startsWith("<")) {
+  if (key.length === 1) {
     view.dispatch({
       effects: setKakounePipePromptEffect.of({
         ...prompt,
@@ -914,7 +977,7 @@ function indentSelectedLines(view: EditorView, indent: boolean, count: number = 
       continue;
     }
 
-    const space = /^\s*/.exec(line.text)![0];
+    const space = /^[ \t]*/.exec(line.text)![0];
     const columns = countColumn(space, state.tabSize);
     if (columns > 0) {
       const insert = indentString(state, Math.max(0, columns - getIndentUnit(state) * count));

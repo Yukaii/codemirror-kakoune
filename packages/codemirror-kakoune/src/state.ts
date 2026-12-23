@@ -136,7 +136,12 @@ export interface PipeCallbackParams {
   register?: string;
 }
 
-/** Callback when a pipe (`|` or `<a-|>`) action is executed. */
+/**
+ * Callback when a pipe (`|` or `<a-|>`) action is executed. For `|`, it returns
+ * the text for each selection. With a promise, these follow later, unless the
+ * selected text is no longer the same by then; `commandError` says so, as it
+ * does with the reason of a rejection.
+ */
 export type PipeCallback = (
   params: PipeCallbackParams,
   view: EditorView

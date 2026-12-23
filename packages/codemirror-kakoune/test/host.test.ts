@@ -1,8 +1,8 @@
 import { history, redo, undo, undoDepth } from "@codemirror/commands";
 import { indentUnit } from "@codemirror/language";
-import { EditorState, Prec, type Extension, type TransactionSpec } from "@codemirror/state";
+import { Compartment, EditorSelection, EditorState, Prec, type Extension, type TransactionSpec } from "@codemirror/state";
 import { drawSelection, EditorView, keymap } from "@codemirror/view";
-import { buildKakouneCommands, getKakouneState, kakoune, KakouneKeyProcessor, type KakouneOptions } from "../src";
+import { buildKakouneCommands, getKakouneState, kakoune, KakouneKeyProcessor, setKakouneModeEffect, type KakouneOptions } from "../src";
 
 // The extension inside an editor that has its own undo, drawing and keys.
 
@@ -12,12 +12,18 @@ function createView(doc: string, options: KakouneOptions = {}, extensions: Exten
   return new EditorView({ state: EditorState.create({ doc, extensions: [extensions, kakoune(options)] }), parent });
 }
 
+// jsdom has no layout, which CodeMirror measures after a while.
+Range.prototype.getClientRects = () => [] as unknown as DOMRectList;
+
+const alt: Record<string, string> = { "<A-|>": "|" };
 const named: Record<string, string> = { "<Esc>": "Escape", "<Enter>": "Enter", "<Down>": "ArrowDown", "<Del>": "Delete" };
 
 /** Presses keys; returns whether each was taken from the browser. */
 function press(view: EditorView, keys: string, init: KeyboardEventInit = {}): boolean[] {
-  return [...keys.matchAll(/<\w+>|[^]/g)].map(([key]) => !view.contentDOM.dispatchEvent(
-    new KeyboardEvent("keydown", { key: named[key] ?? key, bubbles: true, cancelable: true, ...init })
+  return [...keys.matchAll(/<\w+>|<A-.>|[^]/g)].map(([key]) => !view.contentDOM.dispatchEvent(
+    new KeyboardEvent("keydown", {
+      key: named[key] ?? alt[key] ?? key, altKey: key in alt, bubbles: true, cancelable: true, ...init
+    })
   ));
 }
 
@@ -53,6 +59,51 @@ describe("history of the host", () => {
     const view = createView("one two");
     press(view, "du");
     expect(view.state.doc.toString()).toBe("one two");
+  });
+});
+
+describe("reconfiguring", () => {
+  const callbacks: KakouneOptions = { onExecuteCommand: () => true };
+  const reconfigured = (keys: string) => {
+    const options = new Compartment();
+    const parent = document.body.appendChild(document.createElement("div"));
+    const view = new EditorView({ parent, state: EditorState.create({ doc: "one\ntwo", extensions: options.of(kakoune(callbacks)) }) });
+    press(view, keys);
+    view.dispatch({ effects: options.reconfigure(kakoune({ ...callbacks, drawSelection: false })) });
+    return view;
+  };
+
+  it("keeps an open `:` prompt", () => {
+    const view = reconfigured(":w");
+    press(view, "d<Enter>");
+    expect(view.state.doc.toString()).toBe("one\ntwo");
+    press(view, "d");
+    expect(view.state.doc.toString()).toBe("ne\ntwo");
+  });
+
+  it("keeps the first keys of a command", () => {
+    const view = reconfigured("g");
+    press(view, "l");
+    expect(view.state.selection.main.head).toBe(2);
+  });
+
+  it("keeps undo steps in a history() outside it", () => {
+    const options = new Compartment();
+    const view = new EditorView({ state: EditorState.create({ doc: "one", extensions: [
+      history(), options.of(kakoune({ history: { undo, redo } }))
+    ] }) });
+    press(view, "d");
+    view.dispatch({ effects: options.reconfigure(kakoune({ history: { undo: v => undo(v), redo } })) });
+    press(view, "u");
+    expect(view.state.doc.toString()).toBe("one");
+  });
+
+  it("does not share them between editors with the same extension", () => {
+    const extension = kakoune(callbacks);
+    const [one, two] = [1, 2].map(() => new EditorView({ state: EditorState.create({ doc: "one", extensions: extension }) }));
+    press(one, ":");
+    press(two, "d");
+    expect([one, two].map(view => view.state.doc.toString())).toEqual(["one", "ne"]);
   });
 });
 
@@ -97,6 +148,13 @@ describe("indentation", () => {
     expect(indented("\t\ta", "<", indentUnit.of("\t"))).toBe("\ta");
     expect(indented("    a", "<", indentUnit.of("\t"))).toBe("a");
     expect(indented("\ta", "<")).toBe("  a");
+  });
+
+  it("is spaces and tabs only", () => {
+    for (const space of ["\u3000", "\u00a0"]) {
+      expect(indented(`${space}${space}${space}段落`, "<")).toBe(`${space}${space}${space}段落`);
+      expect(indented(`  ${space}段落`, "<")).toBe(`${space}段落`);
+    }
   });
 });
 
@@ -188,6 +246,13 @@ describe("commands the host has no callback for", () => {
     expect(view.state.doc.toString()).toBe("ONE two");
   });
 
+  it("| takes a `<` in its command", () => {
+    const onPipe = jest.fn(() => undefined);
+    const view = createView("one two", { onPipe });
+    press(view, "|a < b<Enter>");
+    expect(onPipe).toHaveBeenCalledWith(expect.objectContaining({ command: "a < b" }), view);
+  });
+
   it.each([
     ["onExecuteCommand", "w x"],
     ["onGotoFile", "e x"],
@@ -199,6 +264,74 @@ describe("commands the host has no callback for", () => {
     expect(callback).toHaveBeenCalledTimes(1);
     expect(error(view)).toBeNull();
     expect(view.state.doc.toString()).toBe("one two");
+  });
+});
+
+describe("onPipe with a promise", () => {
+  /** An editor that waits for the output of `|` on its first and second word. */
+  const waiting = (keys = "|") => {
+    let finish!: (output?: string[]) => void, fail!: (error: unknown) => void;
+    const output = new Promise<string[] | undefined>((resolve, reject) => { finish = resolve; fail = reject; });
+    const view = createView("one two three", { onPipe: () => output });
+    view.dispatch({ selection: EditorSelection.create([EditorSelection.range(0, 3), EditorSelection.range(4, 7)]) });
+    press(view, `${keys}x<Enter>`);
+    const settled = () => new Promise(resolve => setTimeout(resolve));
+    return {
+      view,
+      finish: (...texts: string[]) => (finish(texts), settled()),
+      finishEmpty: () => (finish(), settled()),
+      fail: (error: unknown) => (fail(error), settled()),
+      error: () => getKakouneState(view.state).commandError
+    };
+  };
+
+  it("replaces the selections, as one undo step", async () => {
+    const { view, finish } = waiting();
+    expect(view.state.doc.toString()).toBe("one two three");
+    await finish("1", "2");
+    expect(view.state.doc.toString()).toBe("1 2 three");
+    press(view, "u");
+    expect(view.state.doc.toString()).toBe("one two three");
+  });
+
+  it("follows the text when something else changes meanwhile", async () => {
+    const { view, finish } = waiting();
+    view.dispatch({ changes: [{ from: 0, insert: "zero " }, { from: 3, insert: "," }, { from: 8, to: 13, insert: "3" }] });
+    view.dispatch({ selection: { anchor: 0 } });
+    await finish("1", "2");
+    expect(view.state.doc.toString()).toBe("zero 1, 2 3");
+    expect(view.state.selection.main).toMatchObject({ anchor: 0, head: 0 });
+  });
+
+  it("changes nothing when the selected text changed meanwhile", async () => {
+    const { view, finish, error } = waiting();
+    view.dispatch({ changes: { from: 5, to: 6, insert: "o" } });
+    await finish("1", "2");
+    expect(view.state.doc.toString()).toBe("one too three");
+    expect(error()).toBe("'|' changed nothing: the selected text is no longer the same");
+  });
+
+  it("reports a rejection", async () => {
+    for (const keys of ["|", "<A-|>"]) {
+      const { view, fail, error } = waiting(keys);
+      await fail(new Error("no shell"));
+      expect(view.state.doc.toString()).toBe("one two three");
+      expect(error()).toBe("no shell");
+    }
+  });
+
+  it("changes nothing without output, for <a-|>, and in another document", async () => {
+    const none = waiting();
+    await none.finishEmpty();
+    expect(none.view.state.doc.toString()).toBe("one two three");
+    const pipeTo = waiting("<A-|>");
+    await pipeTo.finish("1", "2");
+    expect(pipeTo.view.state.doc.toString()).toBe("one two three");
+    const other = waiting();
+    other.view.setState(EditorState.create({ doc: "one two four", extensions: kakoune() }));
+    await other.finish("1", "2");
+    expect(other.view.state.doc.toString()).toBe("one two four");
+    expect(other.error()).toBeNull();
   });
 });
 
@@ -228,6 +361,78 @@ describe("input methods", () => {
       // Chrome does not say so itself, and CodeMirror would ignore all keys.
       expect(ended).toHaveBeenCalledTimes(2 * i);
     }
+  });
+
+  const begin = (view: EditorView, type = "compositionstart") =>
+    view.contentDOM.dispatchEvent(new CompositionEvent(type, { bubbles: true }));
+
+  // CodeMirror deletes a selection of several lines when a composition begins.
+  it.each(["x", "%", "J", "jx", "Cx"])("keep the lines selected by %s", async keys => {
+    for (const type of ["compositionstart", "compositionupdate"]) {
+      const view = createView("one\ntwo\nthree\n");
+      press(view, keys);
+      const { selection } = view.state;
+      begin(view, type);
+      expect(view.state.doc.toString()).toBe("one\ntwo\nthree\n");
+      expect(view.state.selection.eq(selection)).toBe(true);
+    }
+  });
+
+  it("replace selected lines in insert mode", () => {
+    const view = createView("one\ntwo\nthree", { initialMode: "insert" });
+    view.dispatch({ selection: { anchor: 0, head: 7 } });
+    begin(view);
+    expect(view.state.doc.toString()).toBe("\nthree");
+  });
+
+  it("leave a host's edits alone, whatever their user event", async () => {
+    const view = createView("one\ntwo\nthree");
+    press(view, "x");
+    begin(view);
+    await step(view, { ...compose, userEvent: "input.type.compose.start" });
+    // Kakoune's own
+    press(view, "d");
+    expect(view.state.doc.toString()).toBe("two\nthree");
+    view.dispatch({ changes: { from: 0, to: 4 }, userEvent: "input" });
+    expect(view.state.doc.toString()).toBe("three");
+  });
+
+  it("change nothing when Chrome takes a refused one back", async () => {
+    const view = createView("one\ntwo\n");
+    press(view, "%");
+    await step(view, { ...compose, userEvent: "input.type.compose.start" });
+    view.contentDOM.dispatchEvent(new InputEvent("beforeinput", {
+      inputType: "deleteContentBackward", bubbles: true, cancelable: true
+    }));
+    // What it leaves of the whole document isn't always empty.
+    view.dispatch({ changes: { from: 0, to: 8, insert: " \n" }, userEvent: "input.type" });
+    expect(view.state.doc.toString()).toBe("one\ntwo\n");
+  });
+
+  it("don't take Option with a dead key, but where it types an accent", () => {
+    // Chrome on macOS: Option+i, u, n, e and ` begin an accented character.
+    const dead = { key: "Dead", code: "KeyI", keyCode: 229 };
+    const view = createView("one two three");
+    press(view, "wl");
+    expect(press(view, " ", { ...dead, altKey: true })).toEqual([true]);
+    press(view, "wd");
+    expect(view.state.doc.toString()).toBe("one  three");
+    // é on a keyboard with such a key
+    expect(press(view, " ", dead)).toEqual([false]);
+    press(view, "i");
+    expect(press(view, " ", { ...dead, altKey: true })).toEqual([false]);
+  });
+
+  it.each([":", "|", "/", "s", "S"])("insert nothing while the prompt of %s is open, whatever the mode", async prompt => {
+    const view = createView("one two", { onPipe: () => undefined, onExecuteCommand: () => true });
+    press(view, prompt);
+    // A host can change the mode at any time.
+    view.dispatch({ effects: setKakouneModeEffect.of("insert") });
+    await step(view, compose);
+    expect(view.state.doc.toString()).toBe("one two");
+    press(view, "<Esc>");
+    await step(view, compose);
+    expect(view.state.doc.toString()).toBe("你two");
   });
 
   it("do not cost the keys after them", async () => {
