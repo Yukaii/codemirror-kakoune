@@ -62,6 +62,18 @@ With `drawSelection: false`, add `drawSelection()` or your own; the editor's `da
 attribute (`select` or `insert`) helps to style the cursor. `<` and `>` follow CodeMirror's
 `indentUnit`.
 
+### Commands that need a callback
+
+The JavaScript engine has no shell and no files, so these keys work only if you handle them:
+
+| Keys | Options |
+| :--- | :--- |
+| `\|`, `<a-\|>` | `onPipe` |
+| `:` | `onExecuteCommand`, `onGotoFile` (`:e`) or `onGotoBuffer` (`:b`) |
+
+Without them the key does nothing except set `getKakouneState(state).commandError`, until the
+next key. Prompts have no UI of their own: draw that of `|` from `pipePrompt` in the same state.
+
 ---
 
 ## Real Kakoune (WebAssembly)

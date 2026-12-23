@@ -14,17 +14,20 @@ import {
   kakouneExecuteCommandFacet,
   kakouneSelectionTypeField,
   kakouneHistoryFacet,
+  setKakouneCommandErrorEffect,
   type KakouneMode,
   type KakouneOptions,
   type KakouneState
 } from "./state.js";
+import { endRefusedComposition, isComposedInput } from "./composition.js";
 import { KakouneKeyProcessor, normalizeKeyStroke } from "./keys.js";
 import {
   buildKakouneCommands,
   handlePipePromptKey,
   handleSearchPromptKey,
   handleSelectPromptKey,
-  handleSplitPromptKey
+  handleSplitPromptKey,
+  reportUnavailable
 } from "./commands.js";
 
 export type {
@@ -97,9 +100,28 @@ export {
   kakouneCommands
 } from "./commands.js";
 
+/** Whether anything would run a `:` command. */
+function hasCommandCallback(state: EditorState): boolean {
+  return Boolean(state.facet(kakouneExecuteCommandFacet) || state.facet(kakouneGotoFileFacet) || state.facet(kakouneGotoBufferFacet));
+}
+
+/** The key of an event, unless an input method takes it (229, also before `isComposing`). */
+function keyStroke(event: KeyboardEvent): string | null {
+  return event.keyCode === 229 ? null : normalizeKeyStroke(event);
+}
+
 /** Runs a key and reports what it leaves pending. */
 function processKey(processor: KakouneKeyProcessor, view: EditorView, key: string): boolean {
-  const handled = processor.handle(view.state.field(kakouneStateField).mode, key, view);
+  const { mode, commandError } = view.state.field(kakouneStateField);
+  if (commandError !== null) {
+    view.dispatch({ effects: setKakouneCommandErrorEffect.of(null) });
+  }
+
+  const handled = processor.handle(mode, key, view);
+  if (processor.isCommandPromptOpen() && !hasCommandCallback(view.state)) {
+    processor.handle(mode, "<Esc>", view);
+    reportUnavailable(view, ":");
+  }
   view.state.facet(kakouneWhichKeyFacet)?.(
     processor.getPending(),
     processor.getPendingItems(view.state.field(kakouneStateField).mode),
@@ -130,11 +152,18 @@ function handlePromptKey(processor: KakouneKeyProcessor, view: EditorView, key: 
   return true;
 }
 
+/** Whether typed text goes into the document. */
+function takesText(processor: KakouneKeyProcessor, state: EditorState): boolean {
+  const { mode, searchPrompt, selectPrompt, splitPrompt, pipePrompt } = state.field(kakouneStateField);
+  return mode === "insert" && !processor.isCommandPromptOpen() &&
+    [searchPrompt, selectPrompt, splitPrompt, pipePrompt].every(prompt => prompt === null);
+}
+
 /** Runs before the host's key bindings, which would otherwise act on a prompt's keys. */
 function createPromptHandler(processor: KakouneKeyProcessor) {
   return Prec.highest(EditorView.domEventHandlers({
     keydown(event, view) {
-      const key = normalizeKeyStroke(event);
+      const key = keyStroke(event);
       if (!key || !handlePromptKey(processor, view, key)) {
         return false;
       }
@@ -148,14 +177,8 @@ function createPromptHandler(processor: KakouneKeyProcessor) {
 function createKakouneHandler(processor: KakouneKeyProcessor) {
   return EditorView.domEventHandlers({
     beforeinput(event, view) {
-      const state = view.state.field(kakouneStateField);
       // Block all direct text input in select mode and during any prompt
-      if (
-        state.mode !== "insert" ||
-        state.searchPrompt !== null ||
-        state.selectPrompt !== null ||
-        state.splitPrompt !== null
-      ) {
+      if (!takesText(processor, view.state)) {
         event.preventDefault();
         event.stopPropagation();
         return true;
@@ -163,8 +186,14 @@ function createKakouneHandler(processor: KakouneKeyProcessor) {
 
       return false;
     },
+    input(event, view) {
+      if ((event as InputEvent).isComposing && !takesText(processor, view.state)) {
+        endRefusedComposition(view);
+      }
+      return false;
+    },
     keydown(event, view) {
-      const key = normalizeKeyStroke(event);
+      const key = keyStroke(event);
       if (!key) {
         return false;
       }
@@ -308,6 +337,7 @@ export function kakoune(options: KakouneOptions = {}): Extension {
     kakouneEditorAttributes,
     kakouneLineCursor,
     createPromptHandler(processor),
+    EditorState.transactionFilter.of(tr => (isComposedInput(tr) && !takesText(processor, tr.startState) ? [] : tr)),
     Prec.highest(
       keymap.of([
         {

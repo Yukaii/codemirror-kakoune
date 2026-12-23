@@ -580,24 +580,21 @@ function rotateSelectionsContent(view: EditorView, reverse: boolean): boolean {
   return true;
 }
 
-function executeSimplePipeCommand(input: string, command: string): string {
-  // Common Unix tools in tests: sed, printf
-  const sedMatch = command.match(/^sed\s+(?:-n\s+)?['"]?s\/([^/]+)\/([^/]*)\/(g?)(?:;\s*P)?['"]?(?:\s*>\s*(\S+))?$/);
-  if (sedMatch) {
-    const pattern = sedMatch[1];
-    const replacement = sedMatch[2];
-    const isGlobal = sedMatch[3] === "g";
-    const regex = new RegExp(pattern, isGlobal ? "g" : "");
-    return input.replace(regex, replacement);
-  }
+/** Reports a key that needs a callback which the host did not give. */
+export function reportUnavailable(view: EditorView, key: string): void {
+  setCommandError(view, `'${key}' is not available in this editor`);
+}
 
-  const printfMatch = command.match(/^printf\s+['"](.*)['"]$/);
-  if (printfMatch) {
-    const raw = printfMatch[1];
-    return raw.replace(/\\n/g, "\n").replace(/\\t/g, "\t");
-  }
+const pipeKeys = { "pipe": "|", "pipe-to": "<a-|>" };
 
-  return input;
+/** Opens the prompt for a pipe command, if the host runs those. */
+export function openPipePrompt(view: EditorView, mode: "pipe" | "pipe-to", register?: string): boolean {
+  if (view.state.facet(kakounePipeFacet)) {
+    view.dispatch({ effects: setKakounePipePromptEffect.of({ text: "", mode, register }) });
+  } else {
+    reportUnavailable(view, pipeKeys[mode]);
+  }
+  return true;
 }
 
 /**
@@ -637,42 +634,21 @@ export function commitPipePrompt(view: EditorView): boolean {
   });
 
   const onPipe = state.facet(kakounePipeFacet);
-  if (onPipe) {
-    const res = onPipe({ command: cmd, inputs, mode: prompt.mode, register: prompt.register }, view);
-    if (Array.isArray(res) && prompt.mode === "pipe") {
-      const changes = ranges.map((range, index) => {
-        const from = Math.min(range.from, range.to);
-        const to = Math.max(range.from, range.to);
-        const insert = res[index] ?? "";
-        return { from, to, insert };
-      });
-      view.dispatch({ changes });
-    }
+  if (!onPipe) {
+    reportUnavailable(view, pipeKeys[prompt.mode]);
     return true;
   }
 
-  if (prompt.mode === "pipe") {
-    // Pipe: replace each selection with filter output
+  const res = onPipe({ command: cmd, inputs, mode: prompt.mode, register: prompt.register }, view);
+  if (Array.isArray(res) && prompt.mode === "pipe") {
     const changes = ranges.map((range, index) => {
       const from = Math.min(range.from, range.to);
       const to = Math.max(range.from, range.to);
-      const text = inputs[index];
-      const output = executeSimplePipeCommand(text, cmd);
-      return { from, to, insert: output };
+      const insert = res[index] ?? "";
+      return { from, to, insert };
     });
-
     view.dispatch({ changes });
-    return true;
   }
-
-  if (prompt.mode === "pipe-to") {
-    // Pipe-to: pipe selections through command, ignore output (or write to file)
-    for (const text of inputs) {
-      executeSimplePipeCommand(text, cmd);
-    }
-    return true;
-  }
-
   return true;
 }
 
@@ -2566,14 +2542,8 @@ function buildSelectBindings(): KakouneBinding[] {
     { keys: ["<A-.>"], run: (view, _arg, count) => repeatLastSelect(view, count), description: "Repeat last select/find" },
     { keys: ["<a-.>"], run: (view, _arg, count) => repeatLastSelect(view, count), description: "Repeat last select/find" },
     { keys: ["r"], run: (view, arg) => arg !== undefined && replaceCharacters(view, arg), description: "Replace character" },
-    { keys: ["|"], run: view => {
-      view.dispatch({ effects: setKakounePipePromptEffect.of({ text: "", mode: "pipe" }) });
-      return true;
-    }, description: "Pipe selections through filter" },
-    { keys: ["<A-|>"], run: view => {
-      view.dispatch({ effects: setKakounePipePromptEffect.of({ text: "", mode: "pipe-to" }) });
-      return true;
-    }, description: "Pipe selections through command and ignore output" },
+    { keys: ["|"], run: view => openPipePrompt(view, "pipe"), description: "Pipe selections through filter" },
+    { keys: ["<A-|>"], run: view => openPipePrompt(view, "pipe-to"), description: "Pipe selections through command and ignore output" },
     { keys: ["g", "g"], run: view => jumpToLine(view, 1), description: "Jump to document start" },
     { keys: ["v", "v"], run: view => centerMainSelectionVertically(view), description: "Center main selection vertically" },
     { keys: ["v", "c"], run: view => centerMainSelectionVertically(view), description: "Center main selection vertically" },

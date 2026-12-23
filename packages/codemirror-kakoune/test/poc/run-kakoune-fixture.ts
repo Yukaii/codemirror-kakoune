@@ -183,6 +183,27 @@ export function tokenizeKakouneCmd(cmd: string): string[] {
   return tokens;
 }
 
+/** The few shell commands that the fixtures pipe through. */
+function runShellCommand(input: string, command: string): string {
+  // Common Unix tools in tests: sed, printf
+  const sedMatch = command.match(/^sed\s+(?:-n\s+)?['"]?s\/([^/]+)\/([^/]*)\/(g?)(?:;\s*P)?['"]?(?:\s*>\s*(\S+))?$/);
+  if (sedMatch) {
+    const pattern = sedMatch[1];
+    const replacement = sedMatch[2];
+    const isGlobal = sedMatch[3] === "g";
+    const regex = new RegExp(pattern, isGlobal ? "g" : "");
+    return input.replace(regex, replacement);
+  }
+
+  const printfMatch = command.match(/^printf\s+['"](.*)['"]$/);
+  if (printfMatch) {
+    const raw = printfMatch[1];
+    return raw.replace(/\\n/g, "\n").replace(/\\t/g, "\t");
+  }
+
+  return input;
+}
+
 export function runKakouneFixture(input: KakouneFixtureInput): KakouneFixtureResult {
   const parent = document.createElement("div");
   document.body.appendChild(parent);
@@ -200,7 +221,9 @@ export function runKakouneFixture(input: KakouneFixtureInput): KakouneFixtureRes
       state: EditorState.create({
         doc,
         selection: initialSelection,
-        extensions: [kakoune(), indentUnit.of("    ")] // like Kakoune's default indentwidth
+        extensions: [kakoune({
+          onPipe: ({ command, inputs }) => inputs.map(text => runShellCommand(text, command))
+        }), indentUnit.of("    ")] // like Kakoune's default indentwidth
       }),
       parent
     });

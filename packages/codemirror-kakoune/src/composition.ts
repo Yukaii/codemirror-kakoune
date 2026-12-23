@@ -56,3 +56,13 @@ export function isComposedInput(tr: Transaction): boolean {
   tr.changes.iterChanges((_fromA, _toA, _fromB, _toB, inserted) => (insertsText ||= inserted.length > 0));
   return deletes && !insertsText;
 }
+
+/**
+ * Ends a composition whose transactions are dropped; call it on its `input`
+ * events. CodeMirror then puts the document's text back, which ends it in
+ * Chrome without a `compositionend`, and CodeMirror ignores keys until that.
+ */
+export function endRefusedComposition(view: EditorView): void {
+  // After CodeMirror read the change, which it does in a microtask as well.
+  queueMicrotask(() => view.contentDOM.dispatchEvent(new CompositionEvent("compositionend")));
+}

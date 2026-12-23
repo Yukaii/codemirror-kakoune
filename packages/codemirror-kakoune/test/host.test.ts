@@ -1,8 +1,8 @@
 import { history, redo, undo, undoDepth } from "@codemirror/commands";
 import { indentUnit } from "@codemirror/language";
-import { EditorState, Prec, type Extension } from "@codemirror/state";
+import { EditorState, Prec, type Extension, type TransactionSpec } from "@codemirror/state";
 import { drawSelection, EditorView, keymap } from "@codemirror/view";
-import { getKakouneState, kakoune, type KakouneOptions } from "../src";
+import { buildKakouneCommands, getKakouneState, kakoune, KakouneKeyProcessor, type KakouneOptions } from "../src";
 
 // The extension inside an editor that has its own undo, drawing and keys.
 
@@ -104,7 +104,7 @@ describe("open prompts", () => {
   it.each(["s", "S", "/", "|", ":"])("%s takes every key, before the host's bindings", prompt => {
     let open = false;
     const host = jest.fn(() => open);
-    const view = createView("one\ntwo", {}, [
+    const view = createView("one\ntwo", { onPipe: ({ inputs }) => inputs, onExecuteCommand: () => true }, [
       Prec.high(keymap.of([{ any: host }])),
       keymap.of(["Mod-b", "ArrowDown", "Delete"].map(key => ({ key, run: host })))
     ]);
@@ -137,5 +137,128 @@ describe("Alt+Shift+letter", () => {
     expect(view.state.selection.main.head).not.toBe(head);
     press(view, "U", { altKey: true, shiftKey: true, code: "KeyU" });
     expect(view.state.selection.main).toMatchObject({ anchor, head });
+  });
+});
+
+describe("commands the host has no callback for", () => {
+  const error = (view: EditorView) => getKakouneState(view.state).commandError;
+
+  it("| changes nothing and reports an error", () => {
+    const view = createView("one two");
+    expect(press(view, "%|sed s/one/1/<Enter>").every(Boolean)).toBe(true);
+    expect(view.state.doc.toString()).toBe("one two");
+    press(view, "|");
+    expect(getKakouneState(view.state).pipePrompt).toBeNull();
+    expect(error(view)).toBe("'|' is not available in this editor");
+    press(view, "|", { altKey: true });
+    expect(error(view)).toBe("'<a-|>' is not available in this editor");
+    // The error is about that key only.
+    press(view, "w");
+    expect(error(view)).toBeNull();
+  });
+
+  it(": opens no prompt, so the next keys are not lost in it", () => {
+    const view = createView("one two");
+    press(view, ":");
+    expect(error(view)).toBe("':' is not available in this editor");
+    press(view, "wd");
+    expect(view.state.doc.toString()).toBe("two");
+    expect(error(view)).toBeNull();
+    // It is still a character for keys that take one.
+    press(view, "r:");
+    expect(view.state.doc.toString()).toBe(":wo");
+    expect(error(view)).toBeNull();
+  });
+
+  it("| ends the one command after <a-;>", () => {
+    const view = createView("one two", { initialMode: "insert" });
+    const processor = new KakouneKeyProcessor(buildKakouneCommands());
+    for (const key of ["<A-;>", "|", "w"]) {
+      processor.handle("insert", key, view);
+    }
+    expect(error(view)).toBe("'|' is not available in this editor");
+    expect(view.state.doc.toString()).toBe("wone two");
+  });
+
+  it("| runs onPipe with any command, also `sed`", () => {
+    const onPipe = jest.fn(({ inputs }: { inputs: string[] }) => inputs.map(text => text.toUpperCase()));
+    const view = createView("one two", { onPipe });
+    press(view, "w|sed s/one/1/<Enter>");
+    expect(onPipe.mock.calls[0][0]).toMatchObject({ command: "sed s/one/1/", inputs: ["one "], mode: "pipe" });
+    expect(view.state.doc.toString()).toBe("ONE two");
+  });
+
+  it.each([
+    ["onExecuteCommand", "w x"],
+    ["onGotoFile", "e x"],
+    ["onGotoBuffer", "b x"]
+  ] as const)(": works with only %s", (name, command) => {
+    const callback = jest.fn(() => true);
+    const view = createView("one two", { [name]: callback });
+    press(view, `:${command}<Enter>`);
+    expect(callback).toHaveBeenCalledTimes(1);
+    expect(error(view)).toBeNull();
+    expect(view.state.doc.toString()).toBe("one two");
+  });
+});
+
+describe("input methods", () => {
+  const compose = { changes: { from: 0, to: 4, insert: "你" }, userEvent: "input.type.compose" };
+  /** What CodeMirror and the browser do for one step of a composition. */
+  const step = async (view: EditorView, transaction: TransactionSpec) => {
+    view.dispatch(transaction);
+    view.contentDOM.dispatchEvent(new InputEvent("input", {
+      inputType: "insertCompositionText", isComposing: true, bubbles: true
+    }));
+    await Promise.resolve();
+  };
+
+  it("insert nothing in select mode, however often", async () => {
+    const view = createView("one two");
+    press(view, "w");
+    const ended = jest.fn();
+    view.contentDOM.addEventListener("compositionend", ended);
+    for (let i = 1; i <= 2; i++) {
+      await step(view, { ...compose, userEvent: "input.type.compose.start" });
+      await step(view, compose);
+      // What Chrome does when the refused composition is cancelled.
+      view.dispatch({ changes: { from: 0, to: 4 }, userEvent: "input.type" });
+      expect(view.state.doc.toString()).toBe("one two");
+      expect(view.state.selection.main).toMatchObject({ anchor: 0, head: 4 });
+      // Chrome does not say so itself, and CodeMirror would ignore all keys.
+      expect(ended).toHaveBeenCalledTimes(2 * i);
+    }
+  });
+
+  it("do not run the key they start with as a command", () => {
+    const view = createView("one two");
+    press(view, "w");
+    expect(press(view, "d", { keyCode: 229 })).toEqual([false]);
+    expect(view.state.doc.toString()).toBe("one two");
+  });
+
+  it("insert nothing while a prompt is open", async () => {
+    const view = createView("one two");
+    press(view, "/");
+    await step(view, compose);
+    expect(view.state.doc.toString()).toBe("one two");
+    expect(getKakouneState(view.state).searchPrompt).toBe("");
+  });
+
+  it("insert text in insert mode", async () => {
+    const view = createView("one two");
+    const ended = jest.fn();
+    view.contentDOM.addEventListener("compositionend", ended);
+    press(view, "i");
+    await step(view, compose);
+    expect(view.state.doc.toString()).toBe("你two");
+    expect(ended).not.toHaveBeenCalled();
+  });
+
+  it("leave other edits alone in select mode", () => {
+    const view = createView("one two");
+    view.dispatch({ changes: { from: 0, to: 3, insert: "won" }, userEvent: "input.type" });
+    view.dispatch({ changes: { from: 3, to: 7 }, userEvent: "delete.selection" });
+    expect(view.state.doc.toString()).toBe("won");
   });
 });

@@ -172,9 +172,15 @@ export interface KakouneOptions {
   onGotoFile?: GotoFileCallback;
   /** Callback when `ga` (goto last buffer) or `:buffer` is triggered. */
   onGotoBuffer?: GotoBufferCallback;
-  /** Callback when `|` (pipe) or `<a-|>` (pipe-to) is executed. */
+  /**
+   * Callback when `|` (pipe) or `<a-|>` (pipe-to) is executed. Without it, these
+   * keys only set `commandError`.
+   */
   onPipe?: PipeCallback;
-  /** Callback when a command line prompt (`:command`) is executed. */
+  /**
+   * Callback when a command line prompt (`:command`) is executed. Without it,
+   * `onGotoFile` and `onGotoBuffer`, `:` only sets `commandError`.
+   */
   onExecuteCommand?: ExecuteCommandCallback;
 }
 
