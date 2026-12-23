@@ -99,8 +99,17 @@ export class KakouneKeyProcessor<T> {
       return escapeBinding ? escapeBinding.run(editor) : true;
     }
 
+    // A key such as `f` takes the next one as it is, before mappings and other bindings.
+    if (this.pendingCharBinding) {
+      const binding = this.pendingCharBinding;
+      this.pendingCharBinding = null;
+      const currentCount = this.count;
+      this.count = null;
+      return binding.run(editor, key, currentCount ?? undefined);
+    }
+
     // Lock view mode (`V`): repeat the trailing view key without the `v` prefix.
-    if (this.viewLock && mode === "select" && !this.pendingCharBinding) {
+    if (this.viewLock && mode === "select") {
       if (/^[0-9]$/.test(key) && (key !== "0" || this.count !== null)) {
         this.count = (this.count ?? 0) * 10 + Number.parseInt(key, 10);
         return true;
@@ -121,7 +130,7 @@ export class KakouneKeyProcessor<T> {
       this.viewLock = false;
     }
 
-    if (mode === "select" && (key === "V" || key === "<A-V>" || key === "<a-V>") && this.pending.length === 0 && !this.pendingCharBinding) {
+    if (mode === "select" && (key === "V" || key === "<A-V>" || key === "<a-V>") && this.pending.length === 0) {
       const hasViewBindings = this.bindings[mode].some(binding => binding.keys.length === 2 && binding.keys[0] === "v");
       if (hasViewBindings) {
         this.viewLock = true;
@@ -174,14 +183,6 @@ export class KakouneKeyProcessor<T> {
         }
         return true;
       }
-    }
-
-    if (this.pendingCharBinding) {
-      const binding = this.pendingCharBinding;
-      this.pendingCharBinding = null;
-      const currentCount = this.count;
-      this.count = null;
-      return binding.run(editor, key, currentCount ?? undefined);
     }
 
     if (mode === "select" && this.pending.length === 0 && /^[0-9]$/.test(key)) {

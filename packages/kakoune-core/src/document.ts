@@ -4,6 +4,24 @@ export function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));
 }
 
+/** Where the character that ends at `pos` starts. */
+export function characterStart(doc: string, pos: number): number {
+  return Math.max(0, pos - (/[\uD800-\uDBFF][\uDC00-\uDFFF]/.test(doc.slice(Math.max(0, pos - 2), pos)) ? 2 : 1));
+}
+
+/** Where the character that starts at `pos` ends. */
+export function characterEnd(doc: string, pos: number): number {
+  return Math.min(doc.length, pos + (doc.codePointAt(pos)! > 0xFFFF ? 2 : 1));
+}
+
+/**
+ * Where the character under Kakoune's cursor starts. The head of a forward
+ * selection is after that character, the head of an empty or backward one before it.
+ */
+export function cursorStart(doc: string, range: SelectionRange): number {
+  return range.head > range.anchor ? characterStart(doc, range.head) : range.head;
+}
+
 export function isWordChar(char: string | undefined): boolean {
   return typeof char === "string" && /[\p{L}\p{N}_]/u.test(char);
 }

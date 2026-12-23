@@ -312,6 +312,43 @@ describe("KakouneKeyProcessor", () => {
     expect(processor.handle("select", "x", editor)).toBe(true);
     expect(calls).toEqual(["gg", "f:x"]);
   });
+
+  it("gives a waiting key the next one as it is, even when that one is mapped", () => {
+    const args: Array<string | undefined> = [];
+    const processor = new KakouneKeyProcessor<MemoryEditor>({
+      select: [binding(["f"], (_editor, arg) => {
+        args.push(arg);
+        return true;
+      })],
+      insert: []
+    });
+    processor.setNormalMappings(new Map([["x", ["f", "y"]]]));
+    const editor = new MemoryEditor("");
+
+    for (const key of ["f", "x", "x"]) processor.handle("select", key, editor);
+    expect(args).toEqual(["x", "y"]);
+  });
+});
+
+describe("cursors after a forward selection", () => {
+  it("starts motions from the last selected character", () => {
+    const editor = new MemoryEditor("one\ntwo\nthree", [{ anchor: 0, head: 4 }]);
+    moveDown(editor);
+    expect(editor.getSelections()).toEqual([{ anchor: 7, head: 7 }]);
+  });
+
+  it("does not stop inside a surrogate pair", () => {
+    const editor = new MemoryEditor("a👍b", [{ anchor: 0, head: 3 }]);
+    reduceToCursor(editor);
+    expect(editor.getSelections()).toEqual([{ anchor: 1, head: 1 }]);
+  });
+
+  it("inserts before a selection without keeping it selected", () => {
+    const editor = new MemoryEditor("one two", [{ anchor: 0, head: 3 }, { anchor: 7, head: 4 }]);
+    enterInsert(editor);
+    expect(editor.getSelections()).toEqual([{ anchor: 0, head: 0 }, { anchor: 4, head: 4 }]);
+    expect(editor.getMode()).toBe("insert");
+  });
 });
 
 describe("KakounePromptController", () => {
@@ -429,7 +466,7 @@ describe("KakounePromptController", () => {
     expect(editor.getSelections()).toEqual([{ anchor: 0, head: 4, linewise: undefined }]);
 
     reduceToCursor(editor);
-    expect(editor.getSelections()).toEqual([{ anchor: 4, head: 4 }]);
+    expect(editor.getSelections()).toEqual([{ anchor: 3, head: 3 }]);
   });
 
   it("parses and executes kakrc mappings and user modes", () => {

@@ -2,6 +2,7 @@ import type { EditorHost, SelectionRange } from "./types.js";
 import { isEmptyRange, rangeFrom, rangeTo } from "./types.js";
 import {
   clamp,
+  cursorStart,
   lineColumnPos,
   moveWordBackwardRange,
   moveWordEndRange,
@@ -13,13 +14,16 @@ export function setMode(editor: EditorHost, mode: "select" | "insert"): boolean 
   return true;
 }
 
+/** Reduces each selection to a cursor that `mapper` moves, starting from the character under Kakoune's cursor. */
 export function moveSelections(
   editor: EditorHost,
   mapper: (range: SelectionRange) => number,
   count = 1
 ): boolean {
+  const doc = editor.getDoc();
   const ranges = editor.getSelections().map(range => {
-    let current = range;
+    const start = cursorStart(doc, range);
+    let current: SelectionRange = { anchor: start, head: start };
     for (let i = 0; i < count; i += 1) {
       const head = mapper(current);
       current = { anchor: head, head };
@@ -237,16 +241,17 @@ export function redoEdit(editor: EditorHost): boolean {
   return true;
 }
 
+/** Enters insert mode with a cursor before each selection, or after it. Typing must not replace the selection. */
 export function enterInsert(editor: EditorHost, after = false): boolean {
-  if (after) {
-    const ranges = editor.getSelections().map(range => {
-      const head = isEmptyRange(range)
+  const ranges = editor.getSelections().map(range => {
+    const head = !after
+      ? rangeFrom(range)
+      : isEmptyRange(range)
         ? clamp(range.head + 1, 0, editor.getDocLength())
         : rangeTo(range);
-      return { anchor: head, head };
-    });
-    editor.setSelections(ranges);
-  }
+    return { anchor: head, head };
+  });
+  editor.setSelections(ranges);
   return setMode(editor, "insert");
 }
 
@@ -480,10 +485,11 @@ export function addEmptyLineAbove(editor: EditorHost): boolean {
 }
 
 export function reduceToCursor(editor: EditorHost): boolean {
-  const next = editor.getSelections().map(range => ({
-    anchor: range.head,
-    head: range.head
-  }));
+  const doc = editor.getDoc();
+  const next = editor.getSelections().map(range => {
+    const head = cursorStart(doc, range);
+    return { anchor: head, head };
+  });
   editor.setSelections(next);
   return true;
 }

@@ -1244,9 +1244,9 @@ describe("kakoune extension", () => {
       expect(processor.isWaitingForChar()).toBe(true);
       expect(processor.handle("select", "o", view)).toBe(true);
 
-      // 'o' is at pos 4, anchor = 0
+      // 'o' is at pos 4 and selected, anchor = 0
       expect(view.state.selection.main.anchor).toBe(0);
-      expect(view.state.selection.main.head).toBe(4);
+      expect(view.state.selection.main.head).toBe(5);
 
       view.destroy();
     });
@@ -1259,9 +1259,9 @@ describe("kakoune extension", () => {
       expect(processor.handle("select", "t", view)).toBe(true);
       expect(processor.handle("select", "o", view)).toBe(true);
 
-      // Character before 'o' is second 'l' at pos 3
+      // Character before 'o' is second 'l' at pos 3, the last one selected
       expect(view.state.selection.main.anchor).toBe(0);
-      expect(view.state.selection.main.head).toBe(3);
+      expect(view.state.selection.main.head).toBe(4);
 
       view.destroy();
     });
@@ -1277,13 +1277,13 @@ describe("kakoune extension", () => {
       expect(processor.handle("select", "F", view)).toBe(true);
       expect(processor.handle("select", "g", view)).toBe(true);
       expect(view.state.selection.main.anchor).toBe(0);
-      expect(view.state.selection.main.head).toBe(11);
+      expect(view.state.selection.main.head).toBe(12);
 
-      // Extend until 'm' of gamma (pos 12)
+      // Extend until 'm' of gamma (pos 13)
       expect(processor.handle("select", "T", view)).toBe(true);
       expect(processor.handle("select", "m", view)).toBe(true);
       expect(view.state.selection.main.anchor).toBe(0);
-      expect(view.state.selection.main.head).toBe(12);
+      expect(view.state.selection.main.head).toBe(13);
 
       view.destroy();
     });
@@ -1295,16 +1295,16 @@ describe("kakoune extension", () => {
       // Cursor at pos 11 ('g')
       view.dispatch({ selection: EditorSelection.cursor(11) });
 
-      // Select backward to 'b' of beta (pos 6)
+      // Select backward from 'g' itself to 'b' of beta (pos 6)
       expect(processor.handle("select", "<A-f>", view)).toBe(true);
       expect(processor.handle("select", "b", view)).toBe(true);
-      expect(view.state.selection.main.anchor).toBe(11);
+      expect(view.state.selection.main.anchor).toBe(12);
       expect(view.state.selection.main.head).toBe(6);
 
       // Select backward until 'a' at end of alpha (pos 4), so target is pos 5 (space)
       expect(processor.handle("select", "<A-t>", view)).toBe(true);
       expect(processor.handle("select", "a", view)).toBe(true);
-      expect(view.state.selection.main.anchor).toBe(6);
+      expect(view.state.selection.main.anchor).toBe(7);
       expect(view.state.selection.main.head).toBe(5);
 
       view.destroy();
@@ -1315,12 +1315,12 @@ describe("kakoune extension", () => {
       const processor = new KakouneKeyProcessor(buildKakouneCommands());
 
       view.dispatch({ selection: EditorSelection.cursor(0) });
-      // 2fa -> find 2nd 'a' (pos 3)
+      // 2fa -> find the 2nd 'a' (pos 3) and select it
       expect(processor.handle("select", "2", view)).toBe(true);
       expect(processor.handle("select", "f", view)).toBe(true);
       expect(processor.handle("select", "a", view)).toBe(true);
       expect(view.state.selection.main.anchor).toBe(0);
-      expect(view.state.selection.main.head).toBe(3);
+      expect(view.state.selection.main.head).toBe(4);
 
       view.destroy();
     });
@@ -1335,17 +1335,17 @@ describe("kakoune extension", () => {
       expect(processor.handle("select", "f", view)).toBe(true);
       expect(processor.handle("select", "t", view)).toBe(true);
       expect(view.state.selection.main.anchor).toBe(0);
-      expect(view.state.selection.main.head).toBe(4);
+      expect(view.state.selection.main.head).toBe(5);
 
       // Repeat with <A-.> -> find next 't' (pos 8 in "three")
       expect(processor.handle("select", "<A-.>", view)).toBe(true);
       expect(view.state.selection.main.anchor).toBe(4);
-      expect(view.state.selection.main.head).toBe(8);
+      expect(view.state.selection.main.head).toBe(9);
 
       // Repeat with <A-.> again -> find next 't' (pos 14 in second "two")
       expect(processor.handle("select", "<A-.>", view)).toBe(true);
       expect(view.state.selection.main.anchor).toBe(8);
-      expect(view.state.selection.main.head).toBe(14);
+      expect(view.state.selection.main.head).toBe(15);
 
       view.destroy();
     });

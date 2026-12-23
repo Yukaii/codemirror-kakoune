@@ -1,4 +1,4 @@
-import { Facet, StateEffect, type StateEffectType, StateField, type EditorState } from "@codemirror/state";
+import { type ChangeDesc, Facet, StateEffect, type StateEffectType, StateField, type EditorState } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 
 /** The active editing mode in Kakoune-style modal editing. */
@@ -78,9 +78,12 @@ export interface KakouneState {
   register: string;
   /** Per-selection register contents, when the register came from multiple selections. */
   registerSelections: string[] | null;
-  /** Whether the current selection source is linewise. */
+  /**
+   * Whether the last line command selected or yanked lines. It is not reset by
+   * motions, so use {@link kakouneSelectionTypeField} for the current selection.
+   */
   selectionLinewise: boolean;
-  /** Whether the active register was populated from a linewise selection. */
+  /** Whether the active register holds whole lines (some text in it ends in a line break). */
   registerLinewise: boolean;
   /** Number of times each selection should be duplicated for insertion. */
   selectionRepeatCount: number;
@@ -271,25 +274,49 @@ export const setKakouneSelectionTypeEffect: StateEffectType<KakouneSelectionType
 
 /**
  * State field that tracks whether the current selection is character-wise or
- * line-wise. Automatically resets to `"char"` when the selection changes to a
- * non-full-line selection, and preserves `"line"` as long as the selection
- * spans full lines.
+ * line-wise. Line commands set it with {@link setKakouneSelectionTypeEffect}.
+ * Any other change of the main selection resets it to `"char"`, even when the
+ * new selection happens to span full lines; choosing another of the selected
+ * lines as the main one keeps `"line"`.
  */
 export const kakouneSelectionTypeField: StateField<KakouneSelectionType> = StateField.define<KakouneSelectionType>({
   create() { return "char"; },
   update(value, tr) {
     let next = value;
     for (const e of tr.effects) if (e.is(setKakouneSelectionTypeEffect)) next = e.value;
-    if (tr.selection && !tr.effects.some(e => e.is(setKakouneSelectionTypeEffect))) {
-      const main = tr.selection.ranges[tr.selection.mainIndex];
-      const fromLine = tr.newDoc.lineAt(main.from);
-      const toLine = tr.newDoc.lineAt(main.to);
-      const isFullLine = main.from === fromLine.from && (main.to === toLine.to || (toLine.number < tr.newDoc.lines && main.to === toLine.to + 1));
-      if (!isFullLine) next = "char";
+    if (value === "line" && tr.selection && !tr.effects.some(e => e.is(setKakouneSelectionTypeEffect))) {
+      const { main } = tr.selection;
+      const isKept = tr.startState.selection.map(tr.changes).ranges.some(range => range.eq(main));
+      if (!isKept) next = "char";
     }
     return next;
   }
 });
+
+/** How many entries the selection history and the jump list keep. */
+export const historyLimit = 100;
+
+type StoredRanges = Array<{ anchor: number; head: number }>;
+
+/** Maps every stored position through document changes, so that restoring one stays in the document. */
+function mapStoredSelections(value: KakouneState, changes: ChangeDesc): KakouneState {
+  const map = <T extends StoredRanges | null>(ranges: T): T => (ranges && ranges.map(range => ({
+    anchor: changes.mapPos(range.anchor),
+    head: changes.mapPos(range.head)
+  }))) as T;
+  return {
+    ...value,
+    selectionHistory: value.selectionHistory.map(map),
+    searchSelection: map(value.searchSelection),
+    selectSelection: map(value.selectSelection),
+    splitSelection: map(value.splitSelection),
+    replaceInsertAnchors: value.replaceInsertAnchors && value.replaceInsertAnchors.map(pos => changes.mapPos(pos, 1)),
+    jumpState: {
+      ...value.jumpState,
+      entries: value.jumpState.entries.map(entry => ({ ...entry, ranges: map(entry.ranges) }))
+    }
+  };
+}
 
 /** State field that holds the Kakoune editing state for an editor. */
 export const kakouneStateField: StateField<KakouneState> = StateField.define<KakouneState>({
@@ -320,28 +347,15 @@ export const kakouneStateField: StateField<KakouneState> = StateField.define<Kak
     };
   },
   update(value, transaction) {
-    let next = value;
-
-    if (transaction.docChanged && next.selectionHistory.length > 0) {
-      // Map existing selection history through document changes
-      const mappedHistory = next.selectionHistory.map(entry =>
-        entry.map(r => ({
-          anchor: transaction.changes.mapPos(r.anchor),
-          head: transaction.changes.mapPos(r.head)
-        }))
-      );
-      next = {
-        ...next,
-        selectionHistory: mappedHistory
-      };
-    }
+    let next = transaction.docChanged ? mapStoredSelections(value, transaction.changes) : value;
 
     if (transaction.selection && !transaction.effects.some(e => e.is(setKakouneSelectionHistoryEffect))) {
       const curRanges = transaction.selection.ranges.map(r => ({ anchor: r.anchor, head: r.head }));
       const prev = next.selectionHistory[next.selectionHistoryIndex];
       const isSame = prev && prev.length === curRanges.length && prev.every((r, i) => r.anchor === curRanges[i].anchor && r.head === curRanges[i].head);
       if (!isSame) {
-        const truncated = next.selectionHistory.slice(0, next.selectionHistoryIndex + 1);
+        const end = next.selectionHistoryIndex + 1;
+        const truncated = next.selectionHistory.slice(Math.max(0, end + 1 - historyLimit), end);
         truncated.push(curRanges);
         next = {
           ...next,

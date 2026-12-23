@@ -437,6 +437,25 @@ describe("CM5 advertised key audit", () => {
     expect(editor.getValue()).toBe("alpha");
   });
 
+  it("inserts before a selection with i, without replacing it", () => {
+    const editor = createEditor("one two");
+
+    dispatchKey(editor, "w");
+    dispatchKey(editor, "i");
+    editor.replaceSelection("X", undefined, "+input");
+
+    expect(editor.getValue()).toBe("Xone two");
+  });
+
+  it("moves down one line after selecting a line", () => {
+    const editor = createEditor("one\ntwo\nthree");
+
+    dispatchKey(editor, "x");
+    dispatchKey(editor, "j");
+
+    expect(editor.getCursor()).toMatchObject({ line: 1 });
+  });
+
   it("yanks without editing and supports u/U history", () => {
     const editor = createEditor("alpha");
     editor.setSelection({ line: 0, ch: 0 }, { line: 0, ch: 1 });

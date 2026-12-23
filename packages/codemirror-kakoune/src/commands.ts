@@ -26,11 +26,15 @@ import {
   trimSelections,
   addEmptyLineBelow,
   addEmptyLineAbove,
+  characterEnd,
+  characterStart,
+  cursorStart,
   ensureForwardDirection
 } from "kakoune-core-js";
 import { withAdapter } from "./adapter.js";
 import { getSearchQuery, SearchQuery, findNext, findPrevious, setSearchQuery } from "@codemirror/search";
 import {
+  historyLimit,
   kakouneStateField,
   kakouneSelectionTypeField,
   setKakouneCommandErrorEffect,
@@ -90,6 +94,7 @@ function pushJumpState(jumpState: KakouneJumpState, snapshot: KakouneJumpEntry):
   let entries = jumpState.entries.slice(0, Math.min(jumpState.entries.length, jumpState.currentIndex + 1));
   entries = entries.filter(entry => !sameJumpEntry(entry, snapshot));
   entries.push(snapshot);
+  entries = entries.slice(-historyLimit);
   return { entries, currentIndex: entries.length };
 }
 
@@ -372,8 +377,8 @@ function collectSelectionTexts(state: EditorView["state"], isLine: boolean): str
   return state.selection.ranges.map(range => {
     const from = Math.min(range.from, range.to);
     const to = range.empty ? Math.min(state.doc.length, from + 1) : Math.max(range.from, range.to);
-    const adjustedTo = isLine && to < state.doc.length ? to + 1 : to;
-    const text = state.doc.sliceString(from, adjustedTo);
+    const text = state.doc.sliceString(from, to);
+    // The last line of a document may have no line break to select.
     return isLine && !text.endsWith("\n") ? `${text}\n` : text;
   });
 }
@@ -393,22 +398,48 @@ function extendSelections(view: EditorView, mapper: (range: SelectionRange) => n
   return true;
 }
 
-function moveToFind(view: EditorView, kind: KakouneFindKind, key: string, count: number = 1): boolean {
-  if (key === "<esc>" || key === "<Esc>") {
+const namedCharacters: Record<string, string> = {
+  "<Enter>": "\n",
+  "<ret>": "\n",
+  "<Space>": " ",
+  "<Tab>": "\t",
+  "<lt>": "<",
+  "<gt>": ">"
+};
+
+/** The character a key stands for, or `null` for keys such as `<Left>`. */
+function keyToCharacter(key: string): string | null {
+  return namedCharacters[key] ?? (/^<.+>$/.test(key) ? null : key);
+}
+
+/** Replaces every selected character with the one of `key`, like Kakoune's `r`. */
+function replaceCharacters(view: EditorView, key: string): boolean {
+  const character = keyToCharacter(key);
+  if (character === null) {
     return true;
   }
 
-  let targetChar = key;
-  if (key === "<Enter>" || key === "<ret>" || key === "<ret\b>") {
-    targetChar = "\n";
-  } else if (key === "<Space>") {
-    targetChar = " ";
-  } else if (key === "<Tab>") {
-    targetChar = "\t";
-  } else if (key === "<lt>") {
-    targetChar = "<";
-  } else if (key === "<gt>") {
-    targetChar = ">";
+  const { state } = view;
+  view.dispatch(state.changeByRange(range => {
+    const to = range.empty ? characterEnd(state.doc.toString(), range.from) : range.to;
+    const insert = character.repeat([...state.sliceDoc(range.from, to)].length);
+    const end = range.from + insert.length;
+    return {
+      changes: { from: range.from, to, insert },
+      range: range.empty
+        ? EditorSelection.cursor(range.from)
+        : range.head > range.anchor
+          ? EditorSelection.range(range.from, end)
+          : EditorSelection.range(end, range.from)
+    };
+  }));
+  return true;
+}
+
+function moveToFind(view: EditorView, kind: KakouneFindKind, key: string, count: number = 1): boolean {
+  const targetChar = keyToCharacter(key);
+  if (targetChar === null) {
+    return true;
   }
 
   const backwards =
@@ -439,7 +470,8 @@ function moveToFind(view: EditorView, kind: KakouneFindKind, key: string, count:
 
   const doc = view.state.doc.toString();
   const result = view.state.changeByRange(range => {
-    let searchPos = backwards ? range.head - 1 : range.head + 1;
+    const cursor = cursorStart(doc, range);
+    let searchPos = backwards ? cursor - 1 : cursor + 1;
     let found = -1;
 
     for (let c = 0; c < count; c++) {
@@ -466,15 +498,17 @@ function moveToFind(view: EditorView, kind: KakouneFindKind, key: string, count:
       return { range };
     }
 
-    const targetIndex = inclusive
-      ? found
-      : backwards
-        ? Math.min(doc.length, found + 1)
-        : Math.max(0, found - 1);
-
-    const anchor = extend ? range.anchor : range.head;
+    // Both ends of the new selection are characters, and both are selected.
+    const target = inclusive ? found : backwards ? characterEnd(doc, found) : characterStart(doc, found);
+    const anchor = !extend
+      ? cursor
+      : range.head < range.anchor
+        ? characterStart(doc, range.anchor)
+        : range.anchor;
     return {
-      range: EditorSelection.range(anchor, targetIndex)
+      range: target < anchor
+        ? EditorSelection.range(characterEnd(doc, anchor), target)
+        : EditorSelection.range(anchor, characterEnd(doc, target))
     };
   });
 
@@ -1145,7 +1179,8 @@ function trimSelectionsWhitespace(view: EditorView): boolean {
 }
 
 function reduceSelectionsToCursor(view: EditorView): boolean {
-  const ranges = view.state.selection.ranges.map(range => EditorSelection.cursor(range.head));
+  const doc = view.state.doc.toString();
+  const ranges = view.state.selection.ranges.map(range => EditorSelection.cursor(cursorStart(doc, range)));
   view.dispatch({
     selection: EditorSelection.create(ranges, ranges.length - 1),
     scrollIntoView: true
@@ -1160,6 +1195,7 @@ function flipSelections(view: EditorView): boolean {
   );
   view.dispatch({
     selection: EditorSelection.create(ranges, state.selection.mainIndex),
+    effects: setKakouneSelectionTypeEffect.of(state.field(kakouneSelectionTypeField)),
     scrollIntoView: true
   });
   return true;
@@ -1627,7 +1663,7 @@ function selectSurroundingObject(
 
   const ranges: SelectionRange[] = [];
   for (const range of state.selection.ranges) {
-    const pos = range.empty ? range.head : Math.min(range.anchor, range.head);
+    const pos = cursorStart(doc, range);
     const result = getObjectRange(doc, pos, objectKey, "start");
     if (!result) {
       continue;
@@ -2196,7 +2232,6 @@ function selectLine(view: EditorView): boolean {
 function deleteSelection(view: EditorView): boolean {
   const state = view.state;
   const isLine = state.field(kakouneSelectionTypeField) === "line";
-  const sourceLinewise = state.field(kakouneStateField).selectionLinewise;
   const deleted = collectSelectionTexts(state, isLine);
   const selectionStarts = state.selection.ranges.map(range => Math.min(range.from, range.to));
 
@@ -2206,7 +2241,7 @@ function deleteSelection(view: EditorView): boolean {
 
     // If deleting a line-wise selection at the end of document where there's no trailing newline,
     // also remove the preceding newline to completely delete the line (reducing total line count).
-    if ((isLine || sourceLinewise) && to >= state.doc.length && from > 0 && state.doc.sliceString(from - 1, from) === "\n") {
+    if (isLine && to >= state.doc.length && from > 0 && state.doc.sliceString(from - 1, from) === "\n") {
       from -= 1;
     }
 
@@ -2227,7 +2262,7 @@ function deleteSelection(view: EditorView): boolean {
     effects: [
       setKakouneRegisterEffect.of(deleted.join("\n")),
       setKakouneRegisterSelectionsEffect.of(deleted.length > 1 ? deleted : null),
-      setKakouneRegisterLinewiseEffect.of(sourceLinewise),
+      setKakouneRegisterLinewiseEffect.of(isLinewise(deleted)),
       setKakouneSelectionLinewiseEffect.of(false),
       setKakouneReplaceInsertAnchorsEffect.of(selectionStarts.map(pos => result.changes.mapPos(pos, 1)))
     ],
@@ -2241,124 +2276,66 @@ function deleteSelection(view: EditorView): boolean {
 function yankSelection(view: EditorView): boolean {
   const state = view.state;
   const isLine = state.field(kakouneSelectionTypeField) === "line";
-  const sourceLinewise = state.field(kakouneStateField).selectionLinewise;
   const selected = collectSelectionTexts(state, isLine);
 
   view.dispatch({
     effects: [
       setKakouneRegisterEffect.of(selected.join("\n")),
       setKakouneRegisterSelectionsEffect.of(selected.length > 1 ? selected : null),
-      setKakouneRegisterLinewiseEffect.of(sourceLinewise),
+      setKakouneRegisterLinewiseEffect.of(isLinewise(selected)),
       setKakouneSelectionLinewiseEffect.of(isLine)
     ]
   });
   return true;
 }
 
-function pasteRegister(view: EditorView, mode: "before" | "after" | "replace" = "after"): boolean {
-  const state = view.state;
-  const kakoune = state.field(kakouneStateField);
-  const registerValues = kakoune.registerSelections ?? (kakoune.register ? [kakoune.register] : []);
-  const linewise = kakoune.registerLinewise;
+type PasteMode = "before" | "after" | "replace";
 
-  if (registerValues.length === 0) {
-    return false;
-  }
+/** Kakoune pastes whole lines when some of the text ends in a line break. */
+function isLinewise(values: string[]): boolean {
+  return values.some(value => value.endsWith("\n"));
+}
 
-  const rangesBefore = state.selection.ranges.map(range => ({
-    anchor: range.anchor,
-    head: range.head,
-    from: range.from,
-    to: range.to,
-    empty: range.empty
-  }));
-  const items = rangesBefore.map((range, index) => {
-    const value = registerValues[index % registerValues.length];
-    const from = Math.min(range.from, range.to);
-    const to = Math.max(range.from, range.to);
-    const insertAt = mode === "before"
-      ? from
-      : mode === "after"
-        ? (range.empty ? Math.min(state.doc.length, range.head + 1) : to)
-        : from;
-    const replaceTo = mode === "replace"
-      ? to
-      : insertAt;
-
-    let insertText = value;
-    if (mode === "replace" && !kakoune.registerLinewise && value.endsWith("\n")) {
-      insertText = value.slice(0, -1);
-    }
-
-    return { from: insertAt, to: replaceTo, insert: insertText };
-  });
-
-  if (linewise && items.length > 0) {
-    const last = items[items.length - 1];
-    if (!last.insert.endsWith("\n")) {
-      last.insert += "\n";
-    }
-  }
-
-  const changes = items
-    .slice()
-    .sort((a, b) => b.from - a.from)
-    .map(item => mode === "replace"
-      ? { from: item.from, to: item.to, insert: item.insert }
-      : { from: item.from, insert: item.insert });
-
+/** Pastes `textFor` each selection: whole lines between lines, other text next to the selection. */
+function paste(view: EditorView, mode: PasteMode, linewise: boolean, textFor: (index: number) => string): boolean {
+  const { doc, selection } = view.state;
   view.dispatch({
-    changes
+    changes: selection.ranges.map((range, index) => {
+      const insert = textFor(index);
+      const to = range.empty ? Math.min(doc.length, range.from + 1) : range.to;
+      if (mode === "replace") {
+        return { from: range.from, to, insert };
+      }
+      if (!linewise) {
+        return { from: mode === "before" ? range.from : to, insert };
+      }
+      if (mode === "before") {
+        return { from: doc.lineAt(range.from).from, insert };
+      }
+      const line = doc.lineAt(range.empty ? range.from : to - 1);
+      return line.to < doc.length || line.length === 0
+        ? { from: Math.min(doc.length, line.to + 1), insert }
+        // The last line has no line break yet: move the one of the pasted text before it.
+        : { from: line.to, insert: `\n${insert.replace(/\n$/, "")}` };
+    })
   });
   return true;
 }
 
-function pasteAllRegister(view: EditorView, mode: "before" | "after" | "replace"): boolean {
-  const state = view.state;
-  const kakoune = state.field(kakouneStateField);
-  const registerValues = kakoune.registerSelections ?? (kakoune.register ? [kakoune.register] : []);
-  const all = registerValues.filter(value => value.length > 0).join("");
+function registerValues(view: EditorView): string[] {
+  const { registerSelections, register } = view.state.field(kakouneStateField);
+  return registerSelections ?? (register ? [register] : []);
+}
 
-  if (!all) {
-    return false;
-  }
+function pasteRegister(view: EditorView, mode: PasteMode = "after"): boolean {
+  const values = registerValues(view);
+  return values.length > 0 && paste(view, mode, isLinewise(values), index => values[index % values.length]);
+}
 
-  const items = state.selection.ranges.map(range => {
-    const from = Math.min(range.from, range.to);
-    const to = Math.max(range.from, range.to);
-    const insertAt = mode === "before"
-      ? from
-      : mode === "after"
-        ? (kakoune.registerLinewise
-          ? (range.empty ? state.doc.lineAt(range.head).to : to)
-          : (range.empty ? Math.min(state.doc.length, range.head + 1) : to))
-        : from;
-    const replaceTo = mode === "replace"
-      ? (range.empty ? Math.min(state.doc.length, from + 1) : to)
-      : insertAt;
-
-    let insertText = all;
-    if (kakoune.registerLinewise && mode === "after") {
-      if (!insertText.endsWith("\n")) {
-        insertText = insertText + "\n";
-      }
-      if (insertAt === state.doc.length && !state.doc.sliceString(0, insertAt).endsWith("\n")) {
-        insertText = "\n" + insertText;
-      }
-    }
-
-    return { from: insertAt, to: replaceTo, insert: insertText };
-  });
-
-  view.dispatch({
-    changes: items
-      .slice()
-      .sort((a, b) => b.from - a.from)
-      .map(item => mode === "replace"
-        ? { from: item.from, to: item.to, insert: item.insert }
-        : { from: item.from, insert: item.insert })
-  });
-  return true;
+function pasteAllRegister(view: EditorView, mode: PasteMode): boolean {
+  const values = registerValues(view);
+  const all = values.join("");
+  return all !== "" && paste(view, mode, isLinewise(values), () => all);
 }
 
 function openLine(view: EditorView, direction: "above" | "below", count: number = 1): boolean {
@@ -2639,10 +2616,7 @@ function buildSelectBindings(): KakouneBinding[] {
     }, description: "Extend until previous character" },
     { keys: ["<A-.>"], run: (view, _arg, count) => repeatLastSelect(view, count), description: "Repeat last select/find" },
     { keys: ["<a-.>"], run: (view, _arg, count) => repeatLastSelect(view, count), description: "Repeat last select/find" },
-    { keys: ["r"], run: () => {
-      // replace char handled by key processor or command
-      return true;
-    }, description: "Replace character" },
+    { keys: ["r"], run: (view, arg) => arg !== undefined && replaceCharacters(view, arg), description: "Replace character" },
     { keys: ["|"], run: view => {
       view.dispatch({ effects: setKakounePipePromptEffect.of({ text: "", mode: "pipe" }) });
       return true;

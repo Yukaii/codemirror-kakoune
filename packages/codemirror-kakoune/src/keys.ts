@@ -22,7 +22,7 @@ export interface KakouneBinding {
   /**
    * The command to run when the binding matches.
    * @param view - The current editor view.
-   * @param arg - Optional character argument (for `f`/`t`/`F`/`T` commands).
+   * @param arg - Optional character argument (for `r` and the `f`/`t`/`F`/`T` commands).
    * @param count - Optional numeric repeat count.
    * @returns `true` if the key was handled.
    */
@@ -41,8 +41,8 @@ export interface KeyProcessorBindings {
 
 export { normalizeKeyStroke, normalizeCm5Key, normalizeCm5Keys } from "kakoune-core-js";
 
-function isFindToCharKey(key: string): boolean {
-  return key === "f" || key === "t" || key === "F" || key === "T" || /^<a-[ft]>$/i.test(key);
+function takesCharacter(key: string): boolean {
+  return key === "r" || key === "f" || key === "t" || key === "F" || key === "T" || /^<a-[ft]>$/i.test(key);
 }
 
 function sequenceKey(sequence: string[]): string {
@@ -377,6 +377,24 @@ export class KakouneKeyProcessor {
       return this.handleCommandPromptKey(view, key);
     }
 
+    // A key such as `f` takes the next one as it is, before mappings and other commands.
+    if (this.pendingCharBinding) {
+      const binding = this.pendingCharBinding;
+      const currentCount = this.count;
+      this.pendingCharBinding = null;
+      this.count = null;
+      if (recordKey && this.shouldRecordKey(mode)) {
+        this.recordKey(key);
+      }
+      if (this.macroRecordingRegister !== null) {
+        this.macroKeys.push(key);
+      }
+
+      const handled = key === "<Esc>" || binding.run(view, key, currentCount ?? undefined);
+      this.clearTemporaryNormalIfDone();
+      return handled;
+    }
+
     if (mode === "insert") {
       const insertMapping = this.insertMappings.get(key);
       if (insertMapping) {
@@ -413,26 +431,9 @@ export class KakouneKeyProcessor {
       return true;
     }
 
-    if (key === "<Esc>") {
-      this.reset();
-      this.activeUserMode = null;
-      if (mode === "insert") {
-        this.finalizeInsertSession();
-      }
-      this.temporaryNormal = false;
-      const bindings = this.bindings[mode];
-      const escapeBinding = bindings.find(binding => binding.keys.length === 1 && binding.keys[0] === "<Esc>");
-      if (escapeBinding) {
-        return escapeBinding.run(view, undefined, undefined);
-      }
-
-      view.dispatch({ effects: setKakouneSelectionRepeatCountEffect.of(1) });
-      return true;
-    }
-
     const effectiveMode = this.temporaryNormal && mode === "insert" ? "select" : mode;
 
-    if (this.viewLock && effectiveMode === "select" && !this.pendingCharBinding) {
+    if (this.viewLock && effectiveMode === "select") {
       if (/^[0-9]$/.test(key) && (key !== "0" || this.count !== null)) {
         this.count = (this.count ?? 0) * 10 + Number.parseInt(key, 10);
         return true;
@@ -456,7 +457,7 @@ export class KakouneKeyProcessor {
       this.viewLock = false;
     }
 
-    if (effectiveMode === "select" && (key === "V" || key === "<A-V>" || key === "<a-V>") && this.pending.length === 0 && !this.pendingCharBinding) {
+    if (effectiveMode === "select" && (key === "V" || key === "<A-V>" || key === "<a-V>") && this.pending.length === 0) {
       this.viewLock = true;
       this.pending = [];
       return true;
@@ -487,7 +488,7 @@ export class KakouneKeyProcessor {
       return false;
     }
 
-    if (effectiveMode === "select") {
+    if (effectiveMode === "select" && this.pending.length === 0) {
       const normalMapping = this.normalMappings.get(key);
       if (normalMapping) {
         for (const mappedKey of normalMapping) {
@@ -498,7 +499,7 @@ export class KakouneKeyProcessor {
       }
     }
 
-    if (effectiveMode === "select" && key === "." && this.lastInsertKeys.length > 0) {
+    if (effectiveMode === "select" && key === "." && this.pending.length === 0 && this.lastInsertKeys.length > 0) {
       this.replayingInsert = true;
       try {
         for (const replayKey of this.lastInsertKeys) {
@@ -516,7 +517,7 @@ export class KakouneKeyProcessor {
       return true;
     }
 
-    if (effectiveMode === "select" && key === ":") {
+    if (effectiveMode === "select" && key === ":" && this.pending.length === 0) {
       return this.enterCommandPrompt();
     }
 
@@ -526,30 +527,6 @@ export class KakouneKeyProcessor {
         run: (_currentView, arg) => {
           if (!arg) return false;
           this.pendingRegister = arg;
-          return true;
-        }
-      };
-      return true;
-    }
-
-    if (effectiveMode === "select" && key === "r" && this.pending.length === 0) {
-      this.pendingCharBinding = {
-        keys: ["r"],
-        run: (currentView, arg) => {
-          if (!arg) {
-            return false;
-          }
-
-          currentView.dispatch({
-            changes: currentView.state.changeByRange(range => {
-              const from = Math.min(range.from, range.to);
-              const to = range.empty ? Math.min(currentView.state.doc.length, from + 1) : Math.max(range.from, range.to);
-              return {
-                changes: { from, to, insert: arg },
-                range: EditorSelection.cursor(from + arg.length)
-              };
-            }).changes
-          });
           return true;
         }
       };
@@ -586,7 +563,7 @@ export class KakouneKeyProcessor {
       }
     }
 
-    if (effectiveMode === "select" && key === "+") {
+    if (effectiveMode === "select" && key === "+" && this.pending.length === 0) {
       const repeatCount = view.state.field(kakouneStateField).selectionRepeatCount;
       view.dispatch({ effects: setKakouneSelectionRepeatCountEffect.of(repeatCount + 1) });
       return true;
@@ -620,21 +597,6 @@ export class KakouneKeyProcessor {
       return true;
     }
 
-    if (this.pendingCharBinding) {
-      const binding = this.pendingCharBinding;
-      this.pendingCharBinding = null;
-
-      if (key === "<Esc>") {
-        return true;
-      }
-
-      const currentCount = this.count;
-      this.count = null;
-      const handled = binding.run(view, key, currentCount ?? undefined);
-      this.clearTemporaryNormalIfDone();
-      return handled;
-    }
-
     if (effectiveMode === "insert" && key.length === 1 && !key.startsWith("<")) {
       this.insertText(view, key, true);
       this.clearTemporaryNormalIfDone();
@@ -654,7 +616,7 @@ export class KakouneKeyProcessor {
     const hasLongerPrefix = bindings.some(binding => isPrefix(nextSequence, binding.keys) && binding.keys.length > nextSequence.length);
 
     if (exact && (this.count !== null || !hasLongerPrefix)) {
-      if (exact.keys.length === 1 && isFindToCharKey(exact.keys[0])) {
+      if (exact.keys.length === 1 && takesCharacter(exact.keys[0])) {
         this.pending = [];
         this.pendingCharBinding = exact;
         return true;
@@ -711,7 +673,7 @@ export class KakouneKeyProcessor {
     if (single) {
       const hasLongerPrefixForSingle = bindings.some(binding => isPrefix([key], binding.keys) && binding.keys.length > 1);
       if (this.count !== null || !hasLongerPrefixForSingle) {
-        if (isFindToCharKey(single.keys[0])) {
+        if (takesCharacter(single.keys[0])) {
           this.pendingCharBinding = single;
           return true;
         }
