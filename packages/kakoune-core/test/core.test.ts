@@ -125,7 +125,7 @@ describe("portable motion commands", () => {
     selectWordForward(editor, 2);
     expect(editor.getSelections()).toEqual([{ anchor: 6, head: 11 }]);
     selectWordBackward(editor);
-    expect(editor.getSelections()).toEqual([{ anchor: 11, head: 6 }]);
+    expect(editor.getSelections()).toEqual([{ anchor: 10, head: 6 }]);
     editor.setSelections([{ anchor: 0, head: 0 }]);
     selectWordEnd(editor);
     expect(editor.getSelections()).toEqual([{ anchor: 0, head: 5 }]);
@@ -150,10 +150,10 @@ describe("portable motion commands", () => {
     const editor = new MemoryEditor("alpha beta\ngamma", [{ anchor: 2, head: 2 }]);
 
     extendRight(editor, 2);
-    expect(editor.getSelections()).toEqual([{ anchor: 2, head: 4 }]);
+    expect(editor.getSelections()).toEqual([{ anchor: 2, head: 5 }]);
     extendLeft(editor);
     extendDown(editor);
-    expect(editor.getSelections()).toEqual([{ anchor: 2, head: 14 }]);
+    expect(editor.getSelections()).toEqual([{ anchor: 2, head: 15 }]);
     extendUp(editor);
     extendLineEnd(editor);
     expect(editor.getSelections()).toEqual([{ anchor: 2, head: 10 }]);
@@ -162,16 +162,16 @@ describe("portable motion commands", () => {
     extendWordForward(editor, 2);
     expect(editor.getSelections()).toEqual([{ anchor: 0, head: 11 }]);
     extendWordBackward(editor);
-    expect(editor.getSelections()).toEqual([{ anchor: 0, head: 6 }]);
+    expect(editor.getSelections()).toEqual([{ anchor: 0, head: 7 }]);
   });
 
   it("extends to counted lines and document boundaries", () => {
     const editor = new MemoryEditor("one\ntwo\nthree", [{ anchor: 5, head: 5 }]);
 
     extendToLine(editor, 3);
-    expect(editor.getSelections()).toEqual([{ anchor: 5, head: 8 }]);
+    expect(editor.getSelections()).toEqual([{ anchor: 5, head: 9 }]);
     extendDocumentStart(editor);
-    expect(editor.getSelections()).toEqual([{ anchor: 5, head: 0 }]);
+    expect(editor.getSelections()).toEqual([{ anchor: 6, head: 0 }]);
     extendDocumentEnd(editor);
     expect(editor.getSelections()).toEqual([{ anchor: 5, head: 13 }]);
   });

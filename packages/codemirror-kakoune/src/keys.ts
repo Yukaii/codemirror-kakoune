@@ -361,6 +361,13 @@ export class KakouneKeyProcessor {
   }
 
   handle(mode: KakouneMode, key: string, view: EditorView): boolean {
+    // An edit over a whole selection leaves its end before its start, around text nobody selected.
+    const { ranges, mainIndex } = view.state.selection;
+    if (ranges.some(range => range.from > range.to)) {
+      view.dispatch({
+        selection: EditorSelection.create(ranges.map(range => range.from > range.to ? EditorSelection.cursor(range.to) : range), mainIndex)
+      });
+    }
     return this.processKey(mode, key, view, true);
   }
 

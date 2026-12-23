@@ -1,4 +1,4 @@
-import { EditorSelection, type SelectionRange } from "@codemirror/state";
+import { EditorSelection, type SelectionRange, type Text } from "@codemirror/state";
 import { redo, undo, isolateHistory } from "@codemirror/commands";
 import { EditorView } from "@codemirror/view";
 import type { KakouneBinding } from "./keys.js";
@@ -12,9 +12,20 @@ import {
   moveLineStart,
   moveRight,
   moveUp,
-  moveWordBackwardRange as coreWordBackward,
-  moveWordEndRange as coreWordEnd,
-  moveWordForwardRange as coreWordForward,
+  extendDocumentEnd,
+  extendDocumentStart,
+  extendDown,
+  extendLeft,
+  extendLineEnd,
+  extendLineStart,
+  extendRight,
+  extendTo,
+  extendToLine,
+  extendUp,
+  extendWordBackward,
+  extendWordEnd,
+  extendWordForward,
+  selectLine as coreSelectLine,
   selectWordBackward,
   selectWordEnd,
   selectWordForward,
@@ -27,6 +38,7 @@ import {
   addEmptyLineBelow,
   addEmptyLineAbove,
   characterEnd,
+  characterRange,
   characterStart,
   cursorStart,
   ensureForwardDirection
@@ -326,29 +338,6 @@ function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));
 }
 
-function moveLineColumn(view: EditorView, range: SelectionRange, delta: number): number {
-  const state = view.state;
-  const doc = state.doc;
-  const pos = range.head;
-  const line = doc.lineAt(pos);
-  const column = pos - line.from;
-  const nextLineNumber = clamp(line.number + delta, 1, doc.lines);
-  const nextLine = doc.line(nextLineNumber);
-  return clamp(nextLine.from + column, nextLine.from, nextLine.to);
-}
-
-function moveWordForwardRange(view: EditorView, range: SelectionRange): { anchor: number, head: number } {
-  return coreWordForward(view.state.doc.toString(), { anchor: range.anchor, head: range.head });
-}
-
-function moveWordBackwardRange(view: EditorView, range: SelectionRange): { anchor: number, head: number } {
-  return coreWordBackward(view.state.doc.toString(), { anchor: range.anchor, head: range.head });
-}
-
-function moveWordEndRange(view: EditorView, range: SelectionRange): { anchor: number, head: number } {
-  return coreWordEnd(view.state.doc.toString(), { anchor: range.anchor, head: range.head });
-}
-
 function setMode(view: EditorView, mode: KakouneMode, preserveReplaceAnchors: boolean = false): boolean {
   view.dispatch({
     effects: [
@@ -373,29 +362,17 @@ function moveSelections(view: EditorView, mapper: (range: SelectionRange) => num
   return true;
 }
 
+/** Where the selected text ends. A cursor selects the character after it. */
+function selectedTo(doc: Text, range: SelectionRange): number {
+  return range.empty ? range.from + characterEnd(doc.sliceString(range.from, range.from + 2), 0) : range.to;
+}
+
 function collectSelectionTexts(state: EditorView["state"], isLine: boolean): string[] {
   return state.selection.ranges.map(range => {
-    const from = Math.min(range.from, range.to);
-    const to = range.empty ? Math.min(state.doc.length, from + 1) : Math.max(range.from, range.to);
-    const text = state.doc.sliceString(from, to);
+    const text = state.sliceDoc(range.from, selectedTo(state.doc, range));
     // The last line of a document may have no line break to select.
     return isLine && !text.endsWith("\n") ? `${text}\n` : text;
   });
-}
-
-function extendSelections(view: EditorView, mapper: (range: SelectionRange) => number, count: number = 1): boolean {
-  const ranges = view.state.selection.ranges.map(range => {
-    let head = range.head;
-    for (let i = 0; i < count; i++) {
-      head = mapper(EditorSelection.range(range.anchor, head));
-    }
-    return EditorSelection.range(range.anchor, head);
-  });
-  view.dispatch({
-    selection: EditorSelection.create(ranges, view.state.selection.mainIndex),
-    scrollIntoView: true
-  });
-  return true;
 }
 
 const namedCharacters: Record<string, string> = {
@@ -421,7 +398,7 @@ function replaceCharacters(view: EditorView, key: string): boolean {
 
   const { state } = view;
   view.dispatch(state.changeByRange(range => {
-    const to = range.empty ? characterEnd(state.doc.toString(), range.from) : range.to;
+    const to = selectedTo(state.doc, range);
     const insert = character.repeat([...state.sliceDoc(range.from, to)].length);
     const end = range.from + insert.length;
     return {
@@ -500,16 +477,8 @@ function moveToFind(view: EditorView, kind: KakouneFindKind, key: string, count:
 
     // Both ends of the new selection are characters, and both are selected.
     const target = inclusive ? found : backwards ? characterEnd(doc, found) : characterStart(doc, found);
-    const anchor = !extend
-      ? cursor
-      : range.head < range.anchor
-        ? characterStart(doc, range.anchor)
-        : range.anchor;
-    return {
-      range: target < anchor
-        ? EditorSelection.range(characterEnd(doc, anchor), target)
-        : EditorSelection.range(anchor, characterEnd(doc, target))
-    };
+    const { anchor, head } = extend ? extendTo(doc, range, target) : characterRange(doc, cursor, target);
+    return { range: EditorSelection.range(anchor, head) };
   });
 
   view.dispatch({
@@ -765,8 +734,7 @@ export function gotoBufferEnd(view: EditorView): boolean {
  * Extends selection to document end (`Ge`).
  */
 export function extendGotoBufferEnd(view: EditorView): boolean {
-  const docLen = view.state.doc.length;
-  return extendSelections(view, () => docLen);
+  return withAdapter(view, extendDocumentEnd);
 }
 
 /** Deletes the last character from the active pipe prompt. */
@@ -1004,8 +972,8 @@ function alignSelections(view: EditorView): boolean {
   // Calculate visual column for each selection's anchor / start position
   const tabstop = 4; // Use 4-column tabstop if tabs are present, matching standard editor configuration
   const visualCols = ranges.map(range => {
-    const line = state.doc.lineAt(range.head);
-    const prefix = state.doc.sliceString(line.from, Math.min(range.from, range.to));
+    const line = state.doc.lineAt(range.from);
+    const prefix = state.doc.sliceString(line.from, range.from);
     let col = 0;
     for (let i = 0; i < prefix.length; i += 1) {
       if (prefix[i] === "\t") {
@@ -1307,10 +1275,6 @@ function findEnclosingWord(doc: string, pos: number, isWORD: boolean): { start: 
   const isWordChar = (char: string) => isWORD ? /\S/.test(char) : /[\p{L}\p{N}_]/u.test(char);
 
   let start = pos;
-  if (start < doc.length && !isWordChar(doc[start]) && start > 0 && isWordChar(doc[start - 1])) {
-    start--;
-  }
-
   if (start >= doc.length || !isWordChar(doc[start])) {
     return null;
   }
@@ -1329,10 +1293,6 @@ function findEnclosingNumber(doc: string, pos: number): { start: number; end: nu
   const isDigit = (char: string) => /\d/.test(char);
 
   let start = pos;
-  if (start < doc.length && !isDigit(doc[start]) && start > 0 && isDigit(doc[start - 1])) {
-    start--;
-  }
-
   if (start >= doc.length || !isDigit(doc[start])) {
     return null;
   }
@@ -1602,10 +1562,10 @@ function moveToSurroundingObject(
   count: number = 1
 ): boolean {
   const doc = view.state.doc.toString();
-  const mapper = (range: SelectionRange): number => {
-    const result = getObjectRange(doc, range.head, objectKey, direction);
+  const move = (pos: number): number | null => {
+    const result = getObjectRange(doc, pos, objectKey, direction);
     if (!result) {
-      return range.head;
+      return null;
     }
     
     let startIdx = result.start;
@@ -1642,11 +1602,32 @@ function moveToSurroundingObject(
     ]
   });
 
-  if (extend) {
-    return extendSelections(view, mapper, count);
-  } else {
-    return moveSelections(view, mapper, count);
-  }
+  const ranges = view.state.selection.ranges.map(range => {
+    let pos = cursorStart(doc, range);
+    // From the bracket that ends an object, go on to the end of the one around it.
+    if (direction === "end" && !range.empty && doc[pos] === bracketPairs[objectKey]?.close) {
+      pos += 1;
+    }
+    let target: number | null = null;
+    for (let i = 0; i < count; i += 1) {
+      const next = move(pos);
+      if (next === null) break;
+      target = pos = next;
+    }
+    if (!extend) {
+      return EditorSelection.cursor(pos);
+    }
+    if (target === null) {
+      return range;
+    }
+    const { anchor, head } = extendTo(doc, range, direction === "end" ? characterStart(doc, target) : target);
+    return EditorSelection.range(anchor, head);
+  });
+  view.dispatch({
+    selection: EditorSelection.create(ranges, view.state.selection.mainIndex),
+    scrollIntoView: true
+  });
+  return true;
 }
 
 function selectSurroundingObject(
@@ -1717,20 +1698,6 @@ function jumpToLine(view: EditorView, lineNum: number): boolean {
   view.dispatch({
     selection: EditorSelection.cursor(pos),
     effects: setKakouneJumpStateEffect.of(jumpState),
-    scrollIntoView: true
-  });
-  return true;
-}
-
-function extendToLine(view: EditorView, lineNum: number): boolean {
-  const doc = view.state.doc;
-  const targetLine = clamp(lineNum, 1, doc.lines);
-  const pos = doc.line(targetLine).from;
-  const ranges = view.state.selection.ranges.map(range =>
-    EditorSelection.range(range.anchor, pos)
-  );
-  view.dispatch({
-    selection: EditorSelection.create(ranges, view.state.selection.mainIndex),
     scrollIntoView: true
   });
   return true;
@@ -2194,38 +2161,8 @@ function clearMainSelection(view: EditorView): boolean {
 }
 
 function selectLine(view: EditorView): boolean {
-  const state = view.state;
-  const ranges = state.selection.ranges.map(range => {
-    const isForward = range.anchor <= range.head;
-    const fromLine = state.doc.lineAt(Math.min(range.from, range.to));
-    const toPos = Math.max(range.from, range.to);
-    const toLine = state.doc.lineAt(toPos);
-
-    // If already selecting the full line (including newline at toLine.to + 1), expand to include next line
-    const isAlreadyFullLine = range.from === fromLine.from && (
-      (toLine.number < state.doc.lines && toPos === toLine.to + 1) ||
-      (toLine.number === state.doc.lines && toPos === toLine.to)
-    );
-
-    let endLine = toLine;
-    if (isAlreadyFullLine && toLine.number < state.doc.lines) {
-      endLine = state.doc.line(toLine.number + 1);
-    }
-
-    const end = endLine.number < state.doc.lines ? endLine.to + 1 : endLine.to;
-    return isForward
-      ? EditorSelection.range(fromLine.from, end)
-      : EditorSelection.range(end, fromLine.from);
-  });
-
-  view.dispatch({
-    selection: EditorSelection.create(ranges, state.selection.mainIndex),
-    effects: [
-      setKakouneSelectionTypeEffect.of("line"),
-      setKakouneSelectionLinewiseEffect.of(true)
-    ],
-    scrollIntoView: true
-  });
+  withAdapter(view, coreSelectLine);
+  view.dispatch({ effects: setKakouneSelectionLinewiseEffect.of(true) });
   return true;
 }
 
@@ -2236,12 +2173,12 @@ function deleteSelection(view: EditorView): boolean {
   const selectionStarts = state.selection.ranges.map(range => Math.min(range.from, range.to));
 
   const result = state.changeByRange(range => {
-    let from = Math.min(range.from, range.to);
-    let to = range.empty ? Math.min(state.doc.length, from + 1) : Math.max(range.from, range.to);
+    let from = range.from;
+    const to = selectedTo(state.doc, range);
 
     // If deleting a line-wise selection at the end of document where there's no trailing newline,
     // also remove the preceding newline to completely delete the line (reducing total line count).
-    if (isLine && to >= state.doc.length && from > 0 && state.doc.sliceString(from - 1, from) === "\n") {
+    if (isLine && to >= state.doc.length && from > 0 && state.sliceDoc(from - 1, from) === "\n" && !state.sliceDoc(from).endsWith("\n")) {
       from -= 1;
     }
 
@@ -2302,7 +2239,7 @@ function paste(view: EditorView, mode: PasteMode, linewise: boolean, textFor: (i
   view.dispatch({
     changes: selection.ranges.map((range, index) => {
       const insert = textFor(index);
-      const to = range.empty ? Math.min(doc.length, range.from + 1) : range.to;
+      const to = selectedTo(doc, range);
       if (mode === "replace") {
         return { from: range.from, to, insert };
       }
@@ -2340,7 +2277,8 @@ function pasteAllRegister(view: EditorView, mode: PasteMode): boolean {
 
 function openLine(view: EditorView, direction: "above" | "below", count: number = 1): boolean {
   const state = view.state;
-  const line = state.doc.lineAt(state.selection.main.head);
+  const { main } = state.selection;
+  const line = state.doc.lineAt(direction === "above" || main.empty ? main.from : main.to - 1);
   const insertAt = direction === "below" ? line.to : line.from;
   const cursorPositions = Array.from({ length: count }, (_, index) => insertAt + (direction === "below" ? index + 1 : index));
 
@@ -2471,11 +2409,11 @@ function buildSelectBindings(): KakouneBinding[] {
     { keys: ["j"], run: (view, _arg, count) => withAdapter(view, editor => moveDown(editor, count ?? 1)), description: "Move down" },
     { keys: ["k"], run: (view, _arg, count) => withAdapter(view, editor => moveUp(editor, count ?? 1)), description: "Move up" },
     { keys: ["w"], run: (view, _arg, count) => withAdapter(view, editor => selectWordForward(editor, count ?? 1)), description: "Move word forward" },
-    { keys: ["W"], run: (view, _arg, count) => extendSelections(view, range => moveWordForwardRange(view, range).head, count ?? 1), description: "Extend word forward" },
+    { keys: ["W"], run: (view, _arg, count) => withAdapter(view, editor => extendWordForward(editor, count ?? 1)), description: "Extend word forward" },
     { keys: ["b"], run: (view, _arg, count) => withAdapter(view, editor => selectWordBackward(editor, count ?? 1)), description: "Move word backward" },
-    { keys: ["B"], run: (view, _arg, count) => extendSelections(view, range => moveWordBackwardRange(view, range).head, count ?? 1), description: "Extend word backward" },
+    { keys: ["B"], run: (view, _arg, count) => withAdapter(view, editor => extendWordBackward(editor, count ?? 1)), description: "Extend word backward" },
     { keys: ["e"], run: (view, _arg, count) => withAdapter(view, editor => selectWordEnd(editor, count ?? 1)), description: "Move to word end" },
-    { keys: ["E"], run: (view, _arg, count) => extendSelections(view, range => moveWordEndRange(view, range).head, count ?? 1), description: "Extend to word end" },
+    { keys: ["E"], run: (view, _arg, count) => withAdapter(view, editor => extendWordEnd(editor, count ?? 1)), description: "Extend to word end" },
     { keys: ["x"], run: view => selectLine(view), description: "Select line" },
     { keys: ["<A-j>"], run: view => withAdapter(view, editor => joinLines(editor, false)), description: "Join lines" },
     { keys: ["<A-J>"], run: view => withAdapter(view, editor => joinLines(editor, true)), description: "Join lines and select spaces" },
@@ -2505,7 +2443,7 @@ function buildSelectBindings(): KakouneBinding[] {
       return false;
     }, description: "Jump to line (with count)" },
     { keys: ["G"], run: (_view, _arg, count) => {
-      if (count !== undefined) return extendToLine(_view, count);
+      if (count !== undefined) return withAdapter(_view, editor => extendToLine(editor, count));
       return false;
     }, description: "Extend to line (with count)" },
     { keys: ["g", "h"], run: view => withAdapter(view, editor => moveLineStart(editor)), description: "Move to line begin" },
@@ -2513,22 +2451,22 @@ function buildSelectBindings(): KakouneBinding[] {
     { keys: ["g", "e"], run: view => gotoBufferEnd(view), description: "Move to buffer end" },
     { keys: ["g", "f"], run: view => gotoFile(view), description: "Go to file" },
     { keys: ["g", "a"], run: view => gotoLastBuffer(view), description: "Go to last buffer" },
-    { keys: ["<A-h>"], run: view => extendSelections(view, range => view.state.doc.lineAt(range.head).from), description: "Extend to line begin" },
-    { keys: ["<A-l>"], run: view => extendSelections(view, range => view.state.doc.lineAt(range.head).to), description: "Extend to line end" },
-    { keys: ["H"], run: (view, _arg, count) => extendSelections(view, range => clamp(range.head - 1, 0, view.state.doc.length), count ?? 1), description: "Extend left" },
-    { keys: ["J"], run: (view, _arg, count) => extendSelections(view, range => moveLineColumn(view, range, 1), count ?? 1), description: "Extend down" },
-    { keys: ["K"], run: (view, _arg, count) => extendSelections(view, range => moveLineColumn(view, range, -1), count ?? 1), description: "Extend up" },
-    { keys: ["L"], run: (view, _arg, count) => extendSelections(view, range => clamp(range.head + 1, 0, view.state.doc.length), count ?? 1), description: "Extend right" },
-    { keys: ["G", "h"], run: view => extendSelections(view, range => view.state.doc.lineAt(range.head).from), description: "Extend to line begin" },
-    { keys: ["G", "H"], run: view => extendSelections(view, range => view.state.doc.lineAt(range.head).from), description: "Extend to line begin" },
-    { keys: ["G", "l"], run: view => extendSelections(view, range => view.state.doc.lineAt(range.head).to), description: "Extend to line end" },
-    { keys: ["G", "L"], run: view => extendSelections(view, range => view.state.doc.lineAt(range.head).to), description: "Extend to line end" },
-    { keys: ["G", "k"], run: view => extendSelections(view, () => 0), description: "Extend to document start" },
-    { keys: ["G", "K"], run: view => extendSelections(view, () => 0), description: "Extend to document start" },
-    { keys: ["G", "j"], run: view => extendSelections(view, () => view.state.doc.length), description: "Extend to document end" },
-    { keys: ["G", "J"], run: view => extendSelections(view, () => view.state.doc.length), description: "Extend to document end" },
-    { keys: ["G", "g"], run: view => extendSelections(view, () => 0), description: "Extend to document start" },
-    { keys: ["G", "G"], run: view => extendSelections(view, () => 0), description: "Extend to document start" },
+    { keys: ["<A-h>"], run: view => withAdapter(view, extendLineStart), description: "Extend to line begin" },
+    { keys: ["<A-l>"], run: view => withAdapter(view, extendLineEnd), description: "Extend to line end" },
+    { keys: ["H"], run: (view, _arg, count) => withAdapter(view, editor => extendLeft(editor, count ?? 1)), description: "Extend left" },
+    { keys: ["J"], run: (view, _arg, count) => withAdapter(view, editor => extendDown(editor, count ?? 1)), description: "Extend down" },
+    { keys: ["K"], run: (view, _arg, count) => withAdapter(view, editor => extendUp(editor, count ?? 1)), description: "Extend up" },
+    { keys: ["L"], run: (view, _arg, count) => withAdapter(view, editor => extendRight(editor, count ?? 1)), description: "Extend right" },
+    { keys: ["G", "h"], run: view => withAdapter(view, extendLineStart), description: "Extend to line begin" },
+    { keys: ["G", "H"], run: view => withAdapter(view, extendLineStart), description: "Extend to line begin" },
+    { keys: ["G", "l"], run: view => withAdapter(view, extendLineEnd), description: "Extend to line end" },
+    { keys: ["G", "L"], run: view => withAdapter(view, extendLineEnd), description: "Extend to line end" },
+    { keys: ["G", "k"], run: view => withAdapter(view, extendDocumentStart), description: "Extend to document start" },
+    { keys: ["G", "K"], run: view => withAdapter(view, extendDocumentStart), description: "Extend to document start" },
+    { keys: ["G", "j"], run: view => withAdapter(view, extendDocumentEnd), description: "Extend to document end" },
+    { keys: ["G", "J"], run: view => withAdapter(view, extendDocumentEnd), description: "Extend to document end" },
+    { keys: ["G", "g"], run: view => withAdapter(view, extendDocumentStart), description: "Extend to document start" },
+    { keys: ["G", "G"], run: view => withAdapter(view, extendDocumentStart), description: "Extend to document start" },
     { keys: ["G", "e"], run: view => extendGotoBufferEnd(view), description: "Extend to buffer end" },
     { keys: ["G", "E"], run: view => extendGotoBufferEnd(view), description: "Extend to buffer end" },
     { keys: ["G", "f"], run: view => extendGotoFile(view), description: "Extend to file" },
@@ -2736,8 +2674,8 @@ export function buildKakouneCommands(): Record<KakouneMode, KakouneBinding[]> {
       { keys: ["<Esc>"], run: view => setMode(view, "select"), description: "Exit insert mode" },
       { keys: ["<Left>"], run: view => moveSelections(view, range => range.empty ? clamp(range.head - 1, 0, view.state.doc.length) : Math.min(range.from, range.to)), description: "Move left" },
       { keys: ["<Right>"], run: view => moveSelections(view, range => range.empty ? clamp(range.head + 1, 0, view.state.doc.length) : Math.max(range.from, range.to)), description: "Move right" },
-      { keys: ["<Up>"], run: view => moveSelections(view, range => moveLineColumn(view, range, -1)), description: "Move up" },
-      { keys: ["<Down>"], run: view => moveSelections(view, range => moveLineColumn(view, range, 1)), description: "Move down" }
+      { keys: ["<Up>"], run: view => withAdapter(view, moveUp), description: "Move up" },
+      { keys: ["<Down>"], run: view => withAdapter(view, moveDown), description: "Move down" }
     ]
   };
 }

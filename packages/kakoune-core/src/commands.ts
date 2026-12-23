@@ -1,12 +1,17 @@
 import type { EditorHost, SelectionRange } from "./types.js";
 import { isEmptyRange, rangeFrom, rangeTo } from "./types.js";
 import {
+  characterEnd,
+  characterRange,
+  characterStart,
   clamp,
   cursorStart,
-  lineColumnPos,
+  extendTo,
+  lastCharacter,
   moveWordBackwardRange,
   moveWordEndRange,
-  moveWordForwardRange
+  moveWordForwardRange,
+  selectedTo
 } from "./document.js";
 
 export function setMode(editor: EditorHost, mode: "select" | "insert"): boolean {
@@ -34,17 +39,19 @@ export function moveSelections(
   return true;
 }
 
+/** Extends each selection to the character that `mapper` moves its cursor to. */
 export function extendSelections(
   editor: EditorHost,
   mapper: (range: SelectionRange) => number,
   count = 1
 ): boolean {
+  const doc = editor.getDoc();
   const ranges = editor.getSelections().map(range => {
-    let head = range.head;
+    let cursor = cursorStart(doc, range);
     for (let i = 0; i < count; i += 1) {
-      head = mapper({ anchor: range.anchor, head });
+      cursor = mapper({ anchor: cursor, head: cursor });
     }
-    return { anchor: range.anchor, head };
+    return extendTo(doc, range, cursor);
   });
   editor.setSelections(ranges);
   return true;
@@ -67,40 +74,70 @@ export function selectMapped(
   return true;
 }
 
+/** The character `delta` lines from `pos`, in the same column if that line has it. */
+function verticalPos(editor: EditorHost, pos: number, delta: number, to: "column" | "character" | "lineBreak"): number {
+  const line = editor.lineAt(pos);
+  const next = editor.line(clamp(line.number + delta, 1, editor.getLineCount()));
+  if (next.number === line.number) return pos;
+  if (to === "lineBreak") return next.to;
+  const last = to === "column" ? next.text.length : characterStart(next.text, next.text.length);
+  const column = Math.min(pos - line.from, last);
+  const isInsideCharacter = /[\uD800-\uDBFF][\uDC00-\uDFFF]/.test(next.text.slice(Math.max(0, column - 1), column + 1));
+  return next.from + column - (isInsideCharacter ? 1 : 0);
+}
+
+function extendVertically(editor: EditorHost, delta: number): boolean {
+  const doc = editor.getDoc();
+  editor.setSelections(editor.getSelections().map(range => {
+    // Whole lines stay whole. Other selections don't take in the line break of a shorter line.
+    const isForward = range.head > range.anchor;
+    const target = range.linewise && isForward ? "lineBreak" : "character";
+    const next = extendTo(doc, range, verticalPos(editor, cursorStart(doc, range), delta, target));
+    return range.linewise && isForward === next.head > next.anchor ? { ...next, linewise: true } : next;
+  }));
+  return true;
+}
+
+/** The last character of a line, or its line break when the cursor is on that already. */
+function lineEndCharacter(editor: EditorHost, pos: number): number {
+  const line = editor.lineAt(pos);
+  return Math.max(pos, line.from + characterStart(line.text, line.text.length));
+}
+
 export function moveLeft(editor: EditorHost, count = 1): boolean {
-  return moveSelections(editor, range => clamp(range.head - 1, 0, editor.getDocLength()), count);
+  const doc = editor.getDoc();
+  return moveSelections(editor, range => characterStart(doc, range.head), count);
 }
 
 export function moveRight(editor: EditorHost, count = 1): boolean {
-  return moveSelections(editor, range => clamp(range.head + 1, 0, editor.getDocLength()), count);
+  const doc = editor.getDoc();
+  return moveSelections(editor, range => characterEnd(doc, range.head), count);
 }
 
 export function moveDown(editor: EditorHost, count = 1): boolean {
-  const doc = editor.getDoc();
-  return moveSelections(editor, range => lineColumnPos(doc, range.head, 1), count);
+  return moveSelections(editor, range => verticalPos(editor, range.head, count, "column"));
 }
 
 export function moveUp(editor: EditorHost, count = 1): boolean {
-  const doc = editor.getDoc();
-  return moveSelections(editor, range => lineColumnPos(doc, range.head, -1), count);
+  return moveSelections(editor, range => verticalPos(editor, range.head, -count, "column"));
 }
 
 export function extendLeft(editor: EditorHost, count = 1): boolean {
-  return extendSelections(editor, range => clamp(range.head - 1, 0, editor.getDocLength()), count);
+  const doc = editor.getDoc();
+  return extendSelections(editor, range => characterStart(doc, range.head), count);
 }
 
 export function extendRight(editor: EditorHost, count = 1): boolean {
-  return extendSelections(editor, range => clamp(range.head + 1, 0, editor.getDocLength()), count);
+  const doc = editor.getDoc();
+  return extendSelections(editor, range => characterEnd(doc, range.head), count);
 }
 
 export function extendDown(editor: EditorHost, count = 1): boolean {
-  const doc = editor.getDoc();
-  return extendSelections(editor, range => lineColumnPos(doc, range.head, 1), count);
+  return extendVertically(editor, count);
 }
 
 export function extendUp(editor: EditorHost, count = 1): boolean {
-  const doc = editor.getDoc();
-  return extendSelections(editor, range => lineColumnPos(doc, range.head, -1), count);
+  return extendVertically(editor, -count);
 }
 
 export function selectWordForward(editor: EditorHost, count = 1): boolean {
@@ -117,17 +154,17 @@ export function selectWordEnd(editor: EditorHost, count = 1): boolean {
 
 export function extendWordForward(editor: EditorHost, count = 1): boolean {
   const doc = editor.getDoc();
-  return extendSelections(editor, range => moveWordForwardRange(doc, range).head, count);
+  return extendSelections(editor, range => cursorStart(doc, moveWordForwardRange(doc, range)), count);
 }
 
 export function extendWordBackward(editor: EditorHost, count = 1): boolean {
   const doc = editor.getDoc();
-  return extendSelections(editor, range => moveWordBackwardRange(doc, range).head, count);
+  return extendSelections(editor, range => cursorStart(doc, moveWordBackwardRange(doc, range)), count);
 }
 
 export function extendWordEnd(editor: EditorHost, count = 1): boolean {
   const doc = editor.getDoc();
-  return extendSelections(editor, range => moveWordEndRange(doc, range).head, count);
+  return extendSelections(editor, range => cursorStart(doc, moveWordEndRange(doc, range)), count);
 }
 
 export function moveLineStart(editor: EditorHost): boolean {
@@ -143,7 +180,7 @@ export function extendLineStart(editor: EditorHost): boolean {
 }
 
 export function extendLineEnd(editor: EditorHost): boolean {
-  return extendSelections(editor, range => editor.lineAt(range.head).to);
+  return extendSelections(editor, range => lineEndCharacter(editor, range.head));
 }
 
 export function extendToLine(editor: EditorHost, lineNumber: number): boolean {
@@ -156,7 +193,8 @@ export function extendDocumentStart(editor: EditorHost): boolean {
 }
 
 export function extendDocumentEnd(editor: EditorHost): boolean {
-  return extendSelections(editor, () => editor.getDocLength());
+  const doc = editor.getDoc();
+  return extendSelections(editor, range => Math.max(range.head, characterStart(doc, doc.length)));
 }
 
 export function jumpDocumentStart(editor: EditorHost): boolean {
@@ -176,19 +214,16 @@ export function selectAll(editor: EditorHost): boolean {
 }
 
 export function selectLine(editor: EditorHost): boolean {
+  const doc = editor.getDoc();
+  const lineCount = editor.getLineCount();
   const ranges = editor.getSelections().map(range => {
     const isForward = range.anchor <= range.head;
     const fromLine = editor.lineAt(rangeFrom(range));
-    const toPosition = rangeTo(range);
-    const toLine = editor.lineAt(toPosition);
-    const isAlreadyFullLine = rangeFrom(range) === fromLine.from && (
-      (toLine.number < editor.getLineCount() && toPosition === toLine.to + 1) ||
-      (toLine.number === editor.getLineCount() && toPosition === toLine.to)
-    );
-    const endLine = isAlreadyFullLine && toLine.number < editor.getLineCount()
-      ? editor.line(toLine.number + 1)
-      : toLine;
-    const end = endLine.number < editor.getLineCount() ? endLine.to + 1 : endLine.to;
+    let toLine = editor.lineAt(lastCharacter(doc, range));
+    if (range.linewise && toLine.number < lineCount) {
+      toLine = editor.line(toLine.number + 1);
+    }
+    const end = toLine.number < lineCount ? toLine.to + 1 : toLine.to;
     return isForward
       ? { anchor: fromLine.from, head: end, linewise: true }
       : { anchor: end, head: fromLine.from, linewise: true };
@@ -199,15 +234,14 @@ export function selectLine(editor: EditorHost): boolean {
 
 export function deleteSelection(editor: EditorHost): boolean {
   const doc = editor.getDoc();
-  const docLength = doc.length;
   const ranges = editor.getSelections()
     .map(range => {
       let from = rangeFrom(range);
-      const to = isEmptyRange(range) ? Math.min(docLength, from + 1) : rangeTo(range);
+      const to = selectedTo(doc, range);
 
-      // A final line has no following newline for `x` to include. Its linewise
-      // marker lets deletion consume the preceding separator instead.
-      if (range.linewise && to >= docLength && from > 0 && doc[from - 1] === "\n") {
+      // A last line without a line break has none for `x` to include, so
+      // deleting that line takes the one before it.
+      if (range.linewise && to >= doc.length && doc[from - 1] === "\n" && !doc.slice(from).endsWith("\n")) {
         from -= 1;
       }
       return { from, to };
@@ -241,35 +275,37 @@ export function redoEdit(editor: EditorHost): boolean {
   return true;
 }
 
+function insertAt(editor: EditorHost, position: (range: SelectionRange) => number): boolean {
+  editor.setSelections(editor.getSelections().map(range => {
+    const head = position(range);
+    return { anchor: head, head };
+  }));
+  return setMode(editor, "insert");
+}
+
 /** Enters insert mode with a cursor before each selection, or after it. Typing must not replace the selection. */
 export function enterInsert(editor: EditorHost, after = false): boolean {
-  const ranges = editor.getSelections().map(range => {
-    const head = !after
-      ? rangeFrom(range)
-      : isEmptyRange(range)
-        ? clamp(range.head + 1, 0, editor.getDocLength())
-        : rangeTo(range);
-    return { anchor: head, head };
-  });
-  editor.setSelections(ranges);
-  return setMode(editor, "insert");
+  const doc = editor.getDoc();
+  return insertAt(editor, range => after ? selectedTo(doc, range) : rangeFrom(range));
 }
 
 export function enterInsertLineStart(editor: EditorHost): boolean {
-  moveLineStart(editor);
-  return setMode(editor, "insert");
+  return insertAt(editor, range => editor.lineAt(rangeFrom(range)).from);
 }
 
 export function enterInsertLineEnd(editor: EditorHost): boolean {
-  moveLineEnd(editor);
-  return setMode(editor, "insert");
+  const doc = editor.getDoc();
+  return insertAt(editor, range => editor.lineAt(lastCharacter(doc, range)).to);
+}
+
+/** Where lines above or below a selection go. */
+function lineEdge(editor: EditorHost, doc: string, range: SelectionRange, direction: "above" | "below"): number {
+  return direction === "above" ? editor.lineAt(rangeFrom(range)).from : editor.lineAt(lastCharacter(doc, range)).to;
 }
 
 function openLines(editor: EditorHost, direction: "above" | "below"): boolean {
-  const insertions = editor.getSelections().map((range, index) => {
-    const line = editor.lineAt(range.head);
-    return { at: direction === "above" ? line.from : line.to, index };
-  });
+  const doc = editor.getDoc();
+  const insertions = editor.getSelections().map((range, index) => ({ at: lineEdge(editor, doc, range, direction), index }));
 
   for (const insertion of [...insertions].sort((a, b) => b.at - a.at || b.index - a.index)) {
     editor.replaceRange(insertion.at, insertion.at, "\n");
@@ -312,10 +348,8 @@ export function joinLines(editor: EditorHost, selectSpaces = false): boolean {
   const joinSpans: Array<{ from: number; to: number }> = [];
 
   for (const sel of selections) {
-    const minPos = Math.min(sel.anchor, sel.head);
-    const maxPos = Math.max(sel.anchor, sel.head);
-    const minLine = editor.lineAt(minPos).number;
-    const maxLine = editor.lineAt(maxPos).number;
+    const minLine = editor.lineAt(rangeFrom(sel)).number;
+    const maxLine = editor.lineAt(lastCharacter(doc, sel)).number;
     const endLine = Math.min(lineCount, maxLine + (minLine === maxLine ? 1 : 0));
 
     for (let l = minLine; l < endLine; l++) {
@@ -365,7 +399,7 @@ export function transformCase(editor: EditorHost, transform: (text: string) => s
 
   const spans = selections.map(range => {
     const from = rangeFrom(range);
-    const to = isEmptyRange(range) ? Math.min(doc.length, from + 1) : rangeTo(range);
+    const to = selectedTo(doc, range);
     return { from, to, text: transform(doc.slice(from, to)) };
   }).sort((a, b) => b.from - a.from);
 
@@ -426,6 +460,7 @@ export function trimSelections(editor: EditorHost): boolean {
   return false;
 }
 
+/** Copies each selection to the next lines that are long enough for it. */
 export function copySelectionsOnNextLines(editor: EditorHost, direction: 1 | -1 = 1, count = 1): boolean {
   const doc = editor.getDoc();
   const lineCount = editor.getLineCount();
@@ -433,23 +468,28 @@ export function copySelectionsOnNextLines(editor: EditorHost, direction: 1 | -1 
   const additions: SelectionRange[] = [];
 
   for (const sel of currentSelections) {
-    const fromLine = editor.lineAt(sel.anchor).number;
-    const toLine = editor.lineAt(sel.head).number;
-    const height = Math.abs(toLine - fromLine) + 1;
+    const cursor = cursorStart(doc, sel);
+    const anchor = sel.head < sel.anchor ? characterStart(doc, sel.anchor) : sel.anchor;
+    const anchorLine = editor.lineAt(anchor);
+    const cursorLine = editor.lineAt(cursor);
+    const height = Math.abs(cursorLine.number - anchorLine.number) + 1;
 
-    for (let i = 1; i <= count; i++) {
+    for (let i = 1, copies = 0; copies < count; i++) {
       const lineOffset = direction * i * height;
-      const targetAnchorLine = fromLine + lineOffset;
-      const targetHeadLine = toLine + lineOffset;
-
-      if (targetAnchorLine < 1 || targetAnchorLine > lineCount ||
-          targetHeadLine < 1 || targetHeadLine > lineCount) {
+      const first = Math.min(anchorLine.number, cursorLine.number) + lineOffset;
+      if (first < 1 || first + height - 1 > lineCount) {
         break;
       }
 
-      const nextAnchor = lineColumnPos(doc, sel.anchor, lineOffset);
-      const nextHead = lineColumnPos(doc, sel.head, lineOffset);
-      additions.push({ anchor: nextAnchor, head: nextHead, linewise: sel.linewise });
+      const anchorTarget = editor.line(anchorLine.number + lineOffset);
+      const cursorTarget = editor.line(cursorLine.number + lineOffset);
+      const nextAnchor = anchorTarget.from + anchor - anchorLine.from;
+      const nextCursor = cursorTarget.from + cursor - cursorLine.from;
+      if (nextAnchor <= anchorTarget.to && nextCursor <= cursorTarget.to) {
+        const copy = isEmptyRange(sel) ? { anchor: nextCursor, head: nextCursor } : characterRange(doc, nextAnchor, nextCursor);
+        additions.push({ ...copy, linewise: sel.linewise });
+        copies += 1;
+      }
     }
   }
 
@@ -460,28 +500,21 @@ export function copySelectionsOnNextLines(editor: EditorHost, direction: 1 | -1 
   return false;
 }
 
-export function addEmptyLineBelow(editor: EditorHost): boolean {
-  const insertions = editor.getSelections().map((range, index) => {
-    const line = editor.lineAt(range.head);
-    return { at: line.to, index };
-  }).sort((a, b) => b.at - a.at);
-
-  for (const ins of insertions) {
-    editor.replaceRange(ins.at, ins.at, "\n");
+function addEmptyLines(editor: EditorHost, direction: "above" | "below"): boolean {
+  const doc = editor.getDoc();
+  const positions = editor.getSelections().map(range => lineEdge(editor, doc, range, direction)).sort((a, b) => b - a);
+  for (const at of positions) {
+    editor.replaceRange(at, at, "\n");
   }
   return true;
 }
 
-export function addEmptyLineAbove(editor: EditorHost): boolean {
-  const insertions = editor.getSelections().map((range, index) => {
-    const line = editor.lineAt(range.head);
-    return { at: line.from, index };
-  }).sort((a, b) => b.at - a.at);
+export function addEmptyLineBelow(editor: EditorHost): boolean {
+  return addEmptyLines(editor, "below");
+}
 
-  for (const ins of insertions) {
-    editor.replaceRange(ins.at, ins.at, "\n");
-  }
-  return true;
+export function addEmptyLineAbove(editor: EditorHost): boolean {
+  return addEmptyLines(editor, "above");
 }
 
 export function reduceToCursor(editor: EditorHost): boolean {

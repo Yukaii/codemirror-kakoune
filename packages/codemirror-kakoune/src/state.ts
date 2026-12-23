@@ -298,12 +298,17 @@ export const historyLimit = 100;
 
 type StoredRanges = Array<{ anchor: number; head: number }>;
 
+/** Maps a range like CodeMirror maps its selection: text inserted at an edge stays outside. */
+function mapRange({ anchor, head }: StoredRanges[number], changes: ChangeDesc): StoredRanges[number] {
+  const from = changes.mapPos(Math.min(anchor, head), anchor === head ? -1 : 1);
+  // An edit over the whole range leaves its end before its start: only a cursor is left.
+  const to = changes.mapPos(Math.max(anchor, head), -1);
+  return to < from ? { anchor: to, head: to } : anchor <= head ? { anchor: from, head: to } : { anchor: to, head: from };
+}
+
 /** Maps every stored position through document changes, so that restoring one stays in the document. */
 function mapStoredSelections(value: KakouneState, changes: ChangeDesc): KakouneState {
-  const map = <T extends StoredRanges | null>(ranges: T): T => (ranges && ranges.map(range => ({
-    anchor: changes.mapPos(range.anchor),
-    head: changes.mapPos(range.head)
-  }))) as T;
+  const map = <T extends StoredRanges | null>(ranges: T): T => (ranges && ranges.map(range => mapRange(range, changes))) as T;
   return {
     ...value,
     selectionHistory: value.selectionHistory.map(map),

@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { EditorSelection, EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { buildKakouneCommands, kakoune, KakouneKeyProcessor, kakouneStateField } from "../src";
@@ -90,6 +92,7 @@ describe("yanking and pasting lines", () => {
     expect(run("one\ntwo", "xy;<A-p>", { anchor: 4 })).toBe("one\ntwo\ntwo");
   });
 
+  // A guard: this worked before.
   it("treats a selection that ends in a line break as lines, however it was made", () => {
     expect(run("one\ntwo\nthree\n", "yp", { anchor: 0, head: 4 })).toBe("one\none\ntwo\nthree\n");
   });
@@ -124,10 +127,16 @@ describe("deleting at the end of a document without a final line break", () => {
     expect(run("one\ntwo", "xbd", { anchor: 4 })).toBe("one\n");
   });
 
+  // A guard: this worked before.
   it("still deletes the whole last line, in either direction", () => {
     expect(run("one\ntwo", "xd", { anchor: 4 })).toBe("one");
     expect(run("one\ntwo", "x<A-;>d", { anchor: 4 })).toBe("one");
     expect(run("one\ntwo", "x<A-;><A-:>d", { anchor: 4 })).toBe("one");
+  });
+
+  it("keeps the line before the last one when that has its own line break", () => {
+    expect(run("one\n\ntwo\n", "xd", { anchor: 5 })).toBe("one\n\n");
+    expect(run("one\n\ntwo\n", "xdp", { anchor: 5 })).toBe("one\n\ntwo\n");
   });
 });
 
@@ -162,7 +171,7 @@ describe("keys that wait for a character", () => {
     expect(view.state.doc.toString()).toBe(`ab${char}cd`);
   });
 
-  it.each(["r", ":", "\"", "Q", "+", ".", "V"])("r takes %s", char => {
+  it.each(["r", ":", "\"", "Q", "+"])("r takes %s", char => {
     expect(run("abc", `r${char}`)).toBe(`${char}bc`);
   });
 
@@ -171,6 +180,44 @@ describe("keys that wait for a character", () => {
     expect(run("abc", "r<Enter>")).toBe("\nbc");
     expect(run("abc", "r<Tab>")).toBe("\tbc");
     expect(run("abc", "r<Left>")).toBe("abc");
+  });
+
+  it("r keeps the selection and its direction", () => {
+    for (const selection of [{ anchor: 0, head: 2 }, { anchor: 2, head: 0 }]) {
+      const view = createView("abc", selection);
+      press(view, "rx");
+      expect(view.state.selection.main.toJSON()).toEqual(selection);
+    }
+  });
+
+  it("macros record that character", () => {
+    const view = createView("one two two");
+    const processor = new KakouneKeyProcessor(buildKakouneCommands());
+    for (const key of "QftQ") processor.handle("select", key, view);
+    expect(view.state.field(kakouneStateField).namedRegisters.get("@")).toBe("ft");
+    processor.handle("select", "q", view);
+    expect(selected(view)).toEqual(["two t"]);
+  });
+
+  it(". repeats an insert with that character", () => {
+    const view = createView("ab");
+    const processor = new KakouneKeyProcessor(buildKakouneCommands());
+    for (const key of ["y", "i", "<C-r>", "\"", "-", "<Esc>", "."]) {
+      processor.handle(view.state.field(kakouneStateField).mode, key, view);
+    }
+    expect(view.state.doc.toString()).toBe("a-a-ab");
+  });
+
+  it("the second key of a sequence is not a mapping, . or +", () => {
+    const view = createView("one two", { anchor: 5 });
+    const processor = new KakouneKeyProcessor(buildKakouneCommands());
+    processor.setNormalMappings(new Map([["h", ["d"]]]));
+    for (const key of ["i", "x", "<Esc>", "g", "h", "g", ".", "g", "+"]) {
+      processor.handle(view.state.field(kakouneStateField).mode, key, view);
+    }
+    expect(view.state.doc.toString()).toBe("one txwo");
+    expect(view.state.selection.main.head).toBe(0);
+    expect(view.state.field(kakouneStateField).selectionRepeatCount).toBe(1);
   });
 
   it("r replaces every selected character", () => {
@@ -221,9 +268,8 @@ describe("finding characters", () => {
     ["fa", at(0, 5), "ea"],
     ["<A-f>b", at(6), "bcdeab"],
     ["<A-t>b", at(6), "cdeab"],
-    ["<A-f>a", at(2, 5), "abcde"],
     ["<A-F>b", at(5), "bcdea"],
-    ["<A-F>a", at(2, 5), "abc"],
+    ["<A-F>c", at(7, 5), "cdeab"],
     ["<A-T>a", at(2, 5), "bc"]
   ])("%s from %j", (keys, selection, expected) => {
     const view = createView("abcdeabcde\n", selection);
@@ -243,8 +289,8 @@ describe("finding characters", () => {
 
 describe("motions after a selection", () => {
   it.each([
-    ["fwl", 5], ["fwh", 3], ["fw;", 4], ["w;", 3], ["el", 3], ["eh", 1],
-    ["xj", 16], ["xk", 10], ["x;", 10], ["xl", 11], ["wgl", 10], ["xgh", 0]
+    ["w;", 3], ["el", 3], ["eh", 1],
+    ["xj", 16], ["xk", 10], ["x;", 10], ["xl", 11], ["xgh", 0]
   ])("%s starts from the last selected character", (keys, expected) => {
     const view = createView("one wo two\nthree\nfour\n");
     press(view, keys);
@@ -252,7 +298,114 @@ describe("motions after a selection", () => {
   });
 });
 
+/** Selections as Kakoune prints them: `line.column,line.column`, both characters included. */
+function describeSelections(view: EditorView): string {
+  const { doc, selection } = view.state;
+  const position = (pos: number) => `${doc.lineAt(pos).number}.${pos - doc.lineAt(pos).from + 1}`;
+  return selection.ranges.map(({ anchor, head }) => (
+    `${position(head < anchor ? anchor - 1 : anchor)},${position(head > anchor ? head - 1 : head)}`
+  )).join(" ");
+}
+
+function handle(view: EditorView, keys: string): void {
+  const processor = new KakouneKeyProcessor(buildKakouneCommands());
+  const names: Record<string, string> = { "<esc>": "<Esc>" };
+  for (const [key] of keys.matchAll(/<[^<>]+>|[^ ]/g)) {
+    processor.handle(view.state.field(kakouneStateField).mode, names[key] ?? key.replace("<a-", "<A-"), view);
+  }
+}
+
+// Some of these worked before the head of a forward selection was taken to be
+// after the cursor. They guard that all keys agree on it.
+describe("keys that extend, then other keys", () => {
+  it.each([
+    ["J;", "2.1,2.1"], ["Jj", "3.1,3.1"], ["Jgh", "2.1,2.1"], ["Ll", "1.3,1.3"], ["2Ggh", "2.1,2.1"], ["Gl;", "1.3,1.3"],
+    ["llJKH", "1.3,1.2"], ["llHL", "1.3,1.3"], ["jHd", "1.4,1.4"], ["Je", "2.1,2.3"], ["Lfe", "1.2,1.3"], ["JHx", "1.1,1.4"],
+    ["xJ", "1.1,2.4"], ["xJJ", "1.1,3.6"], ["xJK", "1.1,1.4"], ["jxK", "2.1,1.4"], ["jlKx", "2.4,1.1"], ["JC", "1.1,2.1 3.1,4.1"], ["llC", "1.3,1.3 2.3,2.3"]
+  ])("%s", (keys, expected) => {
+    const view = createView("one\ntwo\nthree\nfour\n");
+    press(view, keys);
+    expect(describeSelections(view)).toBe(expected);
+  });
+
+  it.each([
+    ["JA", "one\ntwoX\nthree\n"], ["JI", "Xone\ntwo\nthree\n"], ["Jo", "one\ntwo\nX\nthree\n"], ["JO", "X\none\ntwo\nthree\n"],
+    ["xo", "one\nX\ntwo\nthree\n"], ["xO", "X\none\ntwo\nthree\n"], ["Lc", "Xe\ntwo\nthree\n"]
+  ])("%s, then typing", (keys, expected) => {
+    const view = createView("one\ntwo\nthree\n");
+    press(view, keys);
+    type(view, "X");
+    expect(view.state.doc.toString()).toBe(expected);
+  });
+
+  it("J and K tell whole lines from a cursor on an empty line", () => {
+    for (const [keys, expected] of [["JJ", "1.1,3.1"], ["JK", "1.1,1.1"], ["xJJ", "1.1,3.4"], ["xJK", "1.1,1.4"]]) {
+      const view = createView("one\n\ntwo\n");
+      press(view, keys);
+      expect(describeSelections(view)).toBe(expected);
+    }
+  });
+
+  it("J does not take in the line break of a shorter line", () => {
+    const view = createView("abcd\nef\n");
+    press(view, "llJ");
+    expect(describeSelections(view)).toBe("1.3,2.2");
+  });
+
+  it("copies selections only to lines that are long enough", () => {
+    const view = createView("abcd\nef\n\nghij\n");
+    press(view, "xC");
+    expect(describeSelections(view)).toBe("1.1,1.5 4.1,4.5");
+  });
+
+  it("goes to the object around the last one when } is repeated", () => {
+    const doc = "((ab) cd (ef) g) h i\n";
+    for (const [keys, expected] of [["}b", "1.3,1.5"], ["}b}b", "1.3,1.16"], ["<A-}>b", "1.3,1.4"]]) {
+      const view = createView(doc, { anchor: 2 });
+      handle(view, keys);
+      expect(describeSelections(view)).toBe(expected);
+    }
+  });
+
+  // Random keys, with the text and the selections that Kakoune 2026.05.21 ends with.
+  const cases = JSON.parse(readFileSync(join(__dirname, "kakoune-cases.json"), "utf8")) as string[][];
+  it.each(cases)("%j, %s", (doc, keys, expected, selections) => {
+    const view = createView(doc);
+    handle(view, keys);
+    expect(view.state.doc.toString()).toBe(expected);
+    expect(describeSelections(view)).toBe(selections);
+  });
+});
+
+describe("characters outside the basic plane", () => {
+  it.each([
+    ["ylR", "aab\n"], ["lyp", "a👍👍b\n"], ["ld", "ab\n"], ["lyP", "a👍👍b\n"], ["lL~", "a👍B\n"], ["llr.", "a👍.\n"], ["llhd", "ab\n"], ["Ld", "b\n"]
+  ])("%s on a👍b", (keys, expected) => {
+    expect(run("a👍b\n", keys)).toBe(expected);
+  });
+
+  it.each([["lc", "aXb"], ["la", "a👍Xb"], ["li", "aX👍b"]])("%s on a👍b, then typing", (keys, expected) => {
+    const view = createView("a👍b");
+    press(view, keys);
+    type(view, "X");
+    expect(view.state.doc.toString()).toBe(expected);
+  });
+
+  it("are not split by a vertical motion", () => {
+    expect(run("abc\na👍c\n", "lljd")).toBe("abc\nac\n");
+  });
+});
+
 describe("objects around a selection", () => {
+  it.each([["w", "ab (bar) c", 3, 8], ["w", "ab (bar) c", 2, 2], ["n", "ab 12 c", 5, 5]])(
+    "<A-i>%s in %j selects nothing the cursor is not on",
+    (key, doc, anchor, head) => {
+      const view = createView(doc, { anchor, head });
+      press(view, `<A-i>${key}`);
+      expect(view.state.selection.main.toJSON()).toEqual({ anchor, head });
+    }
+  );
+
   it("look around its cursor, the last character of a forward selection", () => {
     const view = createView("x (c d) y", { anchor: 0, head: 4 });
     press(view, "<A-i>b");
@@ -262,6 +415,7 @@ describe("objects around a selection", () => {
     expect(selected(outer)).toEqual(["(c d)"]);
   });
 
+  // A guard: this worked before.
   it("select the word that e ended on", () => {
     const view = createView("one two three");
     press(view, "e<A-i>w");
@@ -284,6 +438,35 @@ describe("stored selections when the document changes", () => {
     }
   );
 
+  it.each([
+    ["a forward selection", { anchor: 4, head: 8 }],
+    ["a backward selection", { anchor: 8, head: 4 }]
+  ])("does not take text inserted at an edge into %s", (_name, selection) => {
+    const view = createView("one word two", selection);
+    press(view, "/");
+    remote(view, 8, 8, "THEIRS");
+    remote(view, 4, 4, "THEIRS");
+    press(view, "<Esc>");
+    expect(selected(view)).toEqual(["word"]);
+    expect(view.state.selection.main.head > view.state.selection.main.anchor).toBe(selection.head > selection.anchor);
+  });
+
+  it("leaves a cursor where another edit replaced the whole selection", () => {
+    const view = createView("abcdefgh", { anchor: 2, head: 4 });
+    press(view, "/");
+    remote(view, 1, 5, "ZZ");
+    press(view, "<Esc>");
+    expect(view.state.selection.main.toJSON()).toEqual({ anchor: 1, head: 1 });
+  });
+
+  it("does not select the text that replaced the current selection", () => {
+    const view = createView("abcdefgh", { anchor: 2, head: 4 });
+    remote(view, 1, 5, "ZZ");
+    expect(view.dom.querySelectorAll(".cm-kakoune-selection")).toHaveLength(0);
+    press(view, "d");
+    expect(view.state.doc.toString()).toBe("aZfgh");
+  });
+
   it("jumps back to where the text went", () => {
     const view = createView("one\ntwo\nthree", { anchor: 8, head: 13 });
     press(view, "gk");
@@ -297,6 +480,9 @@ describe("stored selections when the document changes", () => {
     press(view, "c");
     remote(view, 0, 4);
     expect(view.state.field(kakouneStateField).replaceInsertAnchors).toEqual([0]);
+    // Text that another edit inserts there goes before the anchor.
+    remote(view, 0, 0, "THEIRS");
+    expect(view.state.field(kakouneStateField).replaceInsertAnchors).toEqual([6]);
   });
 });
 

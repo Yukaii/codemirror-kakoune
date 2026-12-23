@@ -198,8 +198,9 @@ describe("KakouneKeyProcessor", () => {
 
     const firstLine = view.state.doc.line(1);
     const emptyLine = view.state.doc.line(2);
-    view.dispatch({ selection: EditorSelection.range(firstLine.from, emptyLine.from) });
+    view.dispatch({ selection: EditorSelection.cursor(firstLine.from) });
 
+    expect(processor.handle("select", "J", view)).toBe(true);
     expect(processor.handle("select", "x", view)).toBe(true);
     expect(view.state.selection.main.anchor).toBe(firstLine.from);
     expect(view.state.selection.main.head).toBe(emptyLine.to + 1);
@@ -271,7 +272,7 @@ describe("KakouneKeyProcessor", () => {
     view.dispatch({ selection: EditorSelection.cursor(8) });
 
     expect(processor.handle("select", "<A-h>", view)).toBe(true);
-    expect(view.state.selection.main.anchor).toBe(8);
+    expect(view.state.selection.main.anchor).toBe(9);
     expect(view.state.selection.main.head).toBe(0);
 
     expect(processor.handle("select", "<A-l>", view)).toBe(true);
@@ -287,7 +288,7 @@ describe("KakouneKeyProcessor", () => {
 
     expect(processor.handle("select", "G", view)).toBe(true);
     expect(processor.handle("select", "h", view)).toBe(true);
-    expect(view.state.selection.main.anchor).toBe(8);
+    expect(view.state.selection.main.anchor).toBe(9);
     expect(view.state.selection.main.head).toBe(0);
 
     expect(processor.handle("select", "G", view)).toBe(true);
@@ -297,7 +298,7 @@ describe("KakouneKeyProcessor", () => {
 
     expect(processor.handle("select", "G", view)).toBe(true);
     expect(processor.handle("select", "k", view)).toBe(true);
-    expect(view.state.selection.main.anchor).toBe(8);
+    expect(view.state.selection.main.anchor).toBe(9);
     expect(view.state.selection.main.head).toBe(0);
 
     expect(processor.handle("select", "G", view)).toBe(true);
@@ -314,14 +315,14 @@ describe("KakouneKeyProcessor", () => {
 
     expect(processor.handle("select", "G", view)).toBe(true);
     expect(processor.handle("select", "g", view)).toBe(true);
-    expect(view.state.selection.main.anchor).toBe(8);
+    expect(view.state.selection.main.anchor).toBe(9);
     expect(view.state.selection.main.head).toBe(0);
 
     view.dispatch({ selection: EditorSelection.cursor(8) });
 
     expect(processor.handle("select", "G", view)).toBe(true);
     expect(processor.handle("select", "G", view)).toBe(true);
-    expect(view.state.selection.main.anchor).toBe(8);
+    expect(view.state.selection.main.anchor).toBe(9);
     expect(view.state.selection.main.head).toBe(0);
   });
 
@@ -332,7 +333,7 @@ describe("KakouneKeyProcessor", () => {
     view.dispatch({ selection: EditorSelection.cursor(6) });
 
     expect(processor.handle("select", "H", view)).toBe(true);
-    expect(view.state.selection.main.anchor).toBe(6);
+    expect(view.state.selection.main.anchor).toBe(7);
     expect(view.state.selection.main.head).toBe(5);
 
     expect(processor.handle("select", "L", view)).toBe(true);
@@ -355,7 +356,7 @@ describe("KakouneKeyProcessor", () => {
     expect(view.state.selection.main.head).toBe(6);
 
     expect(processor.handle("select", "G", view)).toBe(true);
-    expect(view.state.selection.main.anchor).toBe(6);
+    expect(view.state.selection.main.anchor).toBe(7);
     expect(view.state.selection.main.head).toBe(0);
   });
 
@@ -377,7 +378,7 @@ describe("KakouneKeyProcessor", () => {
 
     expect(processor.handle("select", "G", view)).toBe(true);
     expect(processor.handle("select", "k", view)).toBe(true);
-    expect(view.state.selection.main.anchor).toBe(6);
+    expect(view.state.selection.main.anchor).toBe(7);
     expect(view.state.selection.main.head).toBe(0);
   });
 
@@ -483,9 +484,9 @@ describe("KakouneKeyProcessor", () => {
     expect(view.state.selection.main.anchor).toBe(6);
     expect(view.state.selection.main.head).toBe(11); // 'g' of "gamma"
 
-    // Press 'b' -> moves back over "beta "
+    // Press 'b' -> moves back over "beta"
     expect(processor.handle("select", "b", view)).toBe(true);
-    expect(view.state.selection.main.anchor).toBe(11);
+    expect(view.state.selection.main.anchor).toBe(10);
     expect(view.state.selection.main.head).toBe(6); // 'b' of "beta"
 
     // Reset to cursor(0)
@@ -838,7 +839,7 @@ describe("kakoune extension", () => {
 
     expect(processor.handle("select", "{", view)).toBe(true);
     expect(processor.handle("select", "[", view)).toBe(true);
-    expect(view.state.selection.main.anchor).toBe(24);
+    expect(view.state.selection.main.anchor).toBe(25);
     expect(view.state.selection.main.head).toBe(20);
 
     view.destroy();
@@ -1116,7 +1117,7 @@ describe("kakoune extension", () => {
     expect(processor.handle("select", "G", view)).toBe(true);
     const line3 = view.state.doc.line(3);
     expect(view.state.selection.main.anchor).toBe(5);
-    expect(view.state.selection.main.head).toBe(line3.from);
+    expect(view.state.selection.main.head).toBe(line3.from + 1);
 
     view.destroy();
   });
@@ -1146,7 +1147,7 @@ describe("kakoune extension", () => {
     expect(processor.handle("select", "3", view)).toBe(true);
     expect(processor.handle("select", "L", view)).toBe(true);
     expect(view.state.selection.main.anchor).toBe(0);
-    expect(view.state.selection.main.head).toBe(3);
+    expect(view.state.selection.main.head).toBe(4);
 
     view.destroy();
   });

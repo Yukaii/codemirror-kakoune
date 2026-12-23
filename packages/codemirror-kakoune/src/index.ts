@@ -268,7 +268,8 @@ const kakouneSelectionDecorations = EditorView.decorations.compute(
   state => {
     const decorations: Range<Decoration>[] = [];
     for (const selection of state.selection.ranges) {
-      if (!selection.empty) {
+      // An edit over a whole selection leaves its end before its start.
+      if (selection.from < selection.to) {
         decorations.push(kakouneSelectionMark.range(selection.from, selection.to));
       }
     }
