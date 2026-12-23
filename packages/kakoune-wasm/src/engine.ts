@@ -10,6 +10,16 @@
 // queued and run one at a time, in order, and the host's editors should not
 // change the document until the shell is done (see `onShellBusy`).
 
+import {
+  HOST_SCRIPT,
+  homeCommand,
+  hostCommands,
+  openHostDevice,
+  quoteKakoune,
+  sessionScript,
+  type HostMessage,
+  type KakouneHostCommand,
+} from "./host.js";
 import { loadKakouneModule, type KakouneModule, type KakouneShell, type LoadOptions } from "./module.js";
 
 /** A Kakoune color: "default", a named terminal color, "#rrggbb" or "rgba:rrggbbaa". */
@@ -70,9 +80,31 @@ export interface SessionOptions {
   rows?: number;
   cols?: number;
   onEvent: (event: KakouneSessionEvent) => void;
+  /**
+   * Gets the commands that would write, leave or replace the buffer (`:w`,
+   * `:q`, `:e`, `:b`...), which then do nothing in Kakoune. Return false for
+   * one the host does not support: Kakoune shows an error. The session also
+   * stays on its buffer when something else (`ga`, a script) displays another.
+   *
+   * Without it these commands are Kakoune's own: `:q` ends the session, and
+   * `:e` leaves it on a buffer the host does not see.
+   */
+  onCommand?: (command: KakouneHostCommand) => boolean | void;
+  /**
+   * The host owns undo: normal mode `u`, `U`, `<c-k>` and `<c-j>` call this
+   * instead of using Kakoune's undo tree. Return false when there was nothing
+   * to undo or redo. A kakrc can map other keys to
+   * `: kakoune-host undo<ret>` and `: kakoune-host redo<ret>`.
+   */
+  onUndo?: (kind: "undo" | "redo") => boolean | void;
 }
 
 type MaybePromise<T> = T | Promise<T>;
+
+/** `fn(value)`, once `value` is there. */
+function then<T, U>(value: MaybePromise<T>, fn: (value: T) => MaybePromise<U>): MaybePromise<U> {
+  return value instanceof Promise ? value.then(fn) : fn(value);
+}
 
 /**
  * Call `fn` with malloc'ed UTF-8 copies of `strs`, freed once it is done:
@@ -103,6 +135,8 @@ export class KakouneEngine {
   /** A session whose open call is running (its id isn't known yet). */
   private opening: KakouneSession | null = null;
   private shellCalls = 0;
+  /** Messages for the host, handled once Kakoune has reported what it did before them. */
+  private hostMessages: HostMessage[] = [];
   private readonly busyListeners = new Set<(busy: boolean) => void>();
 
   private constructor(readonly module: KakouneModule, readonly hasShell: boolean) {
@@ -125,11 +159,15 @@ export class KakouneEngine {
     if (shell) mod.kakShell = (request) => engine.runShell(shell, request);
     const configDir = `${mod.ENV.HOME ?? "/home/web_user"}/.config/kak`;
     mod.FS.mkdirTree(configDir);
+    openHostDevice(mod.FS, (message) => {
+      engine.hostMessages.push(message);
+      engine.scheduleTick();
+    });
     if (options.userKakrc !== undefined) mod.FS.writeFile(`${configDir}/kakrc`, options.userKakrc);
     const args = ["-ui", "json", "-d", "-s", "browser"];
     if (!options.kakrc) args.push("-n");
     // Inline completion menus would be drawn by the host; keep them to prompts by default.
-    args.push("-E", ["set-option global autocomplete prompt", options.config ?? ""].join("\n"));
+    args.push("-E", ["set-option global autocomplete prompt", HOST_SCRIPT, options.config ?? ""].join("\n"));
     // A Promise on the shell build when the kakrc ran a shell command.
     const status = await (mod.callMain(args) as MaybePromise<number>);
     if (status !== 0) throw new Error(`Kakoune failed to start (status ${status})`);
@@ -138,13 +176,15 @@ export class KakouneEngine {
 
   /** Open a new session (Kakoune client + buffer). */
   open(options: SessionOptions): KakouneSession {
-    const session = new KakouneSession(this, options.onEvent);
+    const session = new KakouneSession(this, options);
+    const setup = sessionScript({ commands: !!options.onCommand, undo: !!options.onUndo });
     // Kakoune's last line always ends with "\n"; the host document's does not
     // (a host doc "a\n" has two lines, "a" and ""), so one is always added.
     const text = options.text + "\n";
-    const opened = this.run((m) => withCStrings(m, [options.name ?? "", text], (name, content) => {
+    const opened = this.run((m) => withCStrings(m, [options.name ?? "", text, setup], (name, content, script) => {
       this.opening = session;
-      return m._kak_bridge_open(name, content, options.rows ?? 24, options.cols ?? 80) as MaybePromise<number>;
+      return then(m._kak_bridge_open(name, content, options.rows ?? 24, options.cols ?? 80) as MaybePromise<number>, (id) =>
+        id < 0 ? id : then(m._kak_bridge_exec(id, script) as MaybePromise<void>, () => id));
     }));
     const done = (id: number | undefined) => {
       this.opening = null;
@@ -247,11 +287,17 @@ export class KakouneEngine {
       clearTimeout(this.timer);
       // Wake up for Kakoune's own timers (idle hooks, autoinfo delay, ...).
       if (next !== undefined && next >= 0 && !this.disposed) this.timer = setTimeout(this.tick, Math.max(next, 1));
+      for (const message of this.hostMessages.splice(0)) this.sessions.get(clientId(message.client))?.handleHostMessage(message);
     };
     const next = this.run((m) => m._kak_tick() as MaybePromise<number>);
     if (next instanceof Promise) void next.then(after);
     else after(next);
   };
+}
+
+/** The session of a client; the C++ side names them `cm<id>`. */
+function clientId(name: string): number {
+  return Number(/^cm(\d+)$/.exec(name)?.[1] ?? -1);
 }
 
 export class KakouneSession {
@@ -260,13 +306,39 @@ export class KakouneSession {
   id = -1;
 
   /** @internal */
-  constructor(private readonly engine: KakouneEngine, private readonly onEvent: (event: KakouneSessionEvent) => void) {}
+  constructor(private readonly engine: KakouneEngine, private readonly options: SessionOptions) {}
 
   /** @internal */
   dispatch(event: KakouneSessionEvent) {
     if (this.closed) return;
     if (event.exit !== undefined) this.close();
-    this.onEvent(event);
+    this.options.onEvent(event);
+  }
+
+  /** @internal */
+  handleHostMessage({ client, kind, args }: HostMessage) {
+    const { onCommand, onUndo } = this.options;
+    if (this.closed) return;
+    if (kind === "display") {
+      if (onCommand) void this.exec(homeCommand(client));
+    } else if (kind === "command") {
+      for (const command of hostCommands(args)) {
+        if (onCommand?.(command) !== false) continue;
+        void this.showError(`':${args[0]}' is not available in this editor`);
+        break;
+      }
+    } else if ((kind === "undo" || kind === "redo") && onUndo) {
+      const count = Math.max(1, Number(args[0]) || 0);
+      for (let i = 0; i < count; i++) {
+        if (onUndo(kind) !== false) continue;
+        if (i === 0) void this.showError(`nothing left to ${kind}`);
+        break;
+      }
+    }
+  }
+
+  private showError(message: string) {
+    return this.exec(`echo -markup ${quoteKakoune(`{Error}${message}`)}`);
   }
 
   get isClosed() {

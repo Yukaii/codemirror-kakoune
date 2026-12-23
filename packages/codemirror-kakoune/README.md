@@ -75,7 +75,11 @@ new EditorView({
 - Kakoune's undo, registers, macros, `:` commands, regex selections and mappings all work.
   Editors on one engine share registers (yank in one, paste in another).
 - Edits made through CodeMirror (IME, drag and drop, other extensions, `view.dispatch`)
-  are forwarded to Kakoune, so the two stay in sync.
+  are forwarded to Kakoune, so the two stay in sync. The document wins: when a transaction
+  filter changes or drops an edit of Kakoune's, Kakoune's buffer is corrected.
+- In a `readOnly` editor, motions and selections work and edits report "buffer is read-only".
+- An input method composes in insert mode and in prompts. In normal mode its text is ignored.
+  While a prompt is open, the focus is in a hidden text field inside the editor.
 - `kakouneSession(view)?.exec("set-option global indentwidth 2")` runs Kakoune commands;
   `KakouneEngine.load({ config, kakrc, userKakrc })` configures the server. To let users
   bring their own kakrc, see `checkKakrc` and `openKakrcDialog` in
@@ -107,6 +111,43 @@ kakouneWasm({
 
 `view.state.field(kakouneModeField)` and `view.state.field(kakouneSelectionsField)`
 give the current values at any time.
+
+### Undo, saving and drawing by your app
+
+```ts
+import { history, redo, undo } from "@codemirror/commands";
+import { drawSelection } from "@codemirror/view";
+
+new EditorView({
+  extensions: [
+    kakouneWasm({
+      engine,
+      // `u` and `U` use your history. Any `(view) => boolean` will do, such as
+      // the undo of a collaborative editor.
+      history: { undo, redo },
+      // `:w`, `:q`, `:e`, `:b`... are yours. Return false for "not available".
+      onCommand: ({ name, args }, view) => name === "write" && save(view.state.doc.toString(), args[0]),
+      // No selections or cursors from Kakoune's side: CodeMirror's are visible.
+      drawSelection: false,
+    }),
+    history(),
+    drawSelection(),
+  ],
+});
+```
+
+- **`history`**: without it, `u` is Kakoune's own undo. Its undo tree also holds edits made
+  outside Kakoune, so `u` undoes another person's edit if that came last: set `history` in a
+  collaborative editor. `u`, `U`, `<c-k>` and `<c-j>` are mapped inside Kakoune, so `fu`, `"u`,
+  prompts and insert mode are unaffected; `: kakoune-host undo<ret>` does the same in a kakrc
+  mapping. A `u` inside a kakrc mapping or `execute-keys` is still Kakoune's. With
+  CodeMirror's `history()`, each normal mode command is one step.
+- **`onCommand`** gets `{ name, force, args }`; `:wq` is a `write` and then a `quit`. Without it
+  these commands show an error. Kakoune never leaves the editor's buffer (`ga` and `gf` too).
+- **`drawSelection: false`**: `view.state.selection` holds Kakoune's selections as CodeMirror
+  ranges, with carets in insert mode. A forward range ends after the character that Kakoune's
+  cursor is on; `kakouneSelectionsField` has the cursor itself. The editor's
+  `data-kakoune-mode` attribute (`select` or `insert`) helps to style the cursors.
 
 ### Key handlers of your own
 
@@ -152,7 +193,10 @@ plain `background` rule, so set these variables instead:
 | `--kak-default-fg` / `--kak-default-bg` | `CanvasText` / `Canvas` | `default` colors swapped by `+r` (reverse) |
 | `--kak-font` | `monospace` | font of the panel, menus, info boxes and a detached status line |
 | `--kak-line-height` | `1.4` | their line height |
-| `--kak-selection`, `--kak-cursor`, `--kak-cursor-secondary`, `--kak-insert-cursor` | | selections and cursors in the buffer |
+| `--kak-selection` | `rgba(129, 162, 190, 0.3)` | selected text in the buffer |
+| `--kak-cursor` / `--kak-cursor-secondary` | `rgba(197, 200, 198, 0.75)` / `rgba(129, 162, 190, 0.6)` | main and other cursors |
+| `--kak-cursor-fg` | `inherit` | text under a cursor |
+| `--kak-insert-cursor` | `currentColor` | cursors in insert mode |
 
 With `statusParent`, set `--kak-font: inherit` on your bar to use its font.
 

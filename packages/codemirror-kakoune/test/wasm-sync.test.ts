@@ -1,5 +1,5 @@
 import { ChangeSet, EditorSelection, Text } from "@codemirror/state";
-import type { KakouneLineChange } from "kakoune-wasm";
+import type { KakouneLineChange, KakouneSelections } from "kakoune-wasm";
 import { charAfter, charBefore, kakouneToSelection, lineChangesToSpecs, selectionToKakoune } from "../src/wasm/sync";
 
 const doc = (s: string) => Text.of(s.split("\n"));
@@ -12,9 +12,9 @@ function reference(text: string, changes: KakouneLineChange[]): string {
   return lines.join("").slice(0, -1);
 }
 
-function apply(text: string, changes: KakouneLineChange[]): string {
+function apply(text: string, changes: KakouneLineChange[], selections?: KakouneSelections): string {
   const d = doc(text);
-  return ChangeSet.of(lineChangesToSpecs(d, changes), d.length).apply(d).toString();
+  return ChangeSet.of(lineChangesToSpecs(d, changes, selections), d.length).apply(d).toString();
 }
 
 describe("lineChangesToSpecs", () => {
@@ -35,6 +35,29 @@ describe("lineChangesToSpecs", () => {
     expect(apply(text, changes)).toBe(reference(text, changes));
   });
 
+  it("replaces only what differs in the lines", () => {
+    const d = doc("one two\na😀b\nend");
+    expect(lineChangesToSpecs(d, [[0, 1, "one x two\n"], [1, 1, "a😁b\n"], [2, 1, "ed\n"]])).toEqual([
+      { from: 4, to: 4, insert: "x " },
+      { from: 9, to: 11, insert: "😁" }, // the first UTF-16 half is the same
+      { from: 14, to: 15, insert: "" },
+    ]);
+    // 😀 and 🈀 end with the same UTF-16 half.
+    expect(lineChangesToSpecs(doc("😀"), [[0, 1, "🈀\n"]])).toEqual([{ from: 0, to: 2, insert: "🈀" }]);
+  });
+
+  it("puts typed and deleted text at the cursor when it could be in several places", () => {
+    const at = (line: number, col: number) => ({ main: 0, ranges: [[line, col, line, col]] as [number, number, number, number][] });
+    // "a w|wo", "aa|a" and a backspace in "aa|a"
+    expect(lineChangesToSpecs(doc("a wo"), [[0, 1, "a wwo\n"]], at(0, 3))).toEqual([{ from: 2, to: 2, insert: "w" }]);
+    expect(lineChangesToSpecs(doc("aa"), [[0, 1, "aaa\n"]], at(0, 2))).toEqual([{ from: 1, to: 1, insert: "a" }]);
+    expect(lineChangesToSpecs(doc("aaa"), [[0, 1, "aa\n"]], at(0, 1))).toEqual([{ from: 1, to: 2, insert: "" }]);
+    // After another change that added a line.
+    expect(lineChangesToSpecs(doc("x\ny\na wo"), [[0, 1, "x\nx\n"], [2, 1, "a wwo\n"]], at(3, 3))[1]).toEqual({ from: 6, to: 6, insert: "w" });
+    // The cursor is not where the text changed.
+    expect(lineChangesToSpecs(doc("one two"), [[0, 1, "on two\n"]], at(0, 5))).toEqual([{ from: 2, to: 3, insert: "" }]);
+  });
+
   it("matches the reference on random edits", () => {
     let seed = 7;
     const rand = (n: number) => ((seed = (seed * 1103515245 + 12345) % 2 ** 31) % n);
@@ -52,7 +75,11 @@ describe("lineChangesToSpecs", () => {
         changes.push([line, removed, Array.from({ length: added }, (_, i) => `n${i}\n`).join("")]);
         line += removed + 1 + rand(2);
       }
-      const got = apply(text, changes), want = reference(text, changes);
+      const want = reference(text, changes);
+      // Wherever the cursor is, only the position of the change may depend on it.
+      const line0 = rand(want.split("\n").length);
+      const col = rand(want.split("\n")[line0].length + 1);
+      const got = apply(text, changes, { main: 0, ranges: [[line0, col, line0, col]] });
       if (got !== want) throw new Error(JSON.stringify({ text, changes, got, want }));
     }
   });

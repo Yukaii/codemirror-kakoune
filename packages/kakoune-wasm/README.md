@@ -36,6 +36,16 @@ session.exec("set-option buffer tabstop 2");
 
 Sessions share registers, options and hooks, like `kak -c` clients of one server.
 
+Two more callbacks let the host own what Kakoune can't do for it:
+
+- `onUndo(kind)`: normal mode `u`, `U`, `<c-k>` and `<c-j>` call it with `"undo"` or `"redo"`
+  instead of using Kakoune's undo tree, where edits made with `session.replace` are too.
+- `onCommand({ name, force, args })`: gets `:w`, `:q`, `:e`, `:b`, `:db` and the like, which then do
+  nothing in Kakoune, and keeps the session on its buffer. Without it, `:q` ends the session
+  (`e.exit`), `:e` leaves it on a buffer the host doesn't see, and `:db` crashes the engine.
+
+For both, returning false shows an error in the status line.
+
 ## Your kakrc
 
 `KakouneEngine.load({ kakrc: true })` sources the bundled kakrc (filetypes, colorschemes,
@@ -118,6 +128,7 @@ Kakoune is unchanged. Consequences:
 | `wasm/kakrc` | Replaces the stock kakrc, which needs `%sh{}` to find colorschemes and autoload scripts. |
 | `scripts/prerender-sh.py` | Runs the colorschemes' `%sh{}` palette templates at build time so they load without a shell. |
 | `src/engine.ts` | `KakouneEngine` / `KakouneSession`: the embedding API over the bridge exports. |
+| `src/host.ts` | `onUndo` and `onCommand`: buffer-scoped mappings and aliases that write to a device file of the in-memory filesystem. |
 | `src/module.ts` | Loads the Emscripten module (`loadKakouneModule`) for custom hosts. |
 | `src/kakrc.ts`, `src/kakrc-dialog.ts` | `checkKakrc` (a splitter mirroring Kakoune's command parser, then per-command checks) and the import dialog. |
 | `src/keys.ts`, `src/faces.ts` | DOM key events to Kakoune key names (`<a-s>`, `<lt>`, ...); Kakoune faces to CSS. |

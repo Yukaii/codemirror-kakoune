@@ -16,6 +16,13 @@ export interface EmscriptenFS {
   readdir(path: string): string[];
   analyzePath(path: string): { exists: boolean };
   chdir(path: string): void;
+  makedev(major: number, minor: number): number;
+  mkdev(path: string, mode: number, device: number): void;
+  registerDevice(device: number, operations: {
+    open(stream: unknown): void;
+    write(stream: unknown, buffer: Uint8Array, offset: number, length: number): number;
+    close(stream: unknown): void;
+  }): void;
 }
 
 /** The raw Emscripten module. Prefer {@link KakouneEngine} for embedding. */

@@ -4,13 +4,16 @@
 // Kakoune owns the editing semantics: every key goes to Kakoune, and its
 // buffer changes, selections and mode are mirrored into CodeMirror, which only
 // renders. Edits made through CodeMirror itself (IME, drag and drop, other
-// extensions, programmatic dispatches) are forwarded to Kakoune.
+// extensions, programmatic dispatches) are forwarded to Kakoune. When the two
+// disagree (a transaction filter changed or dropped a mirrored edit), the
+// CodeMirror document is right and Kakoune's buffer is corrected.
 //
 // With a shell (`KakouneEngine.load({ shell })`), Kakoune can be suspended
 // while a shell command runs. Keys keep going to it (queued, like a terminal),
 // but edits and selections made through CodeMirror are refused until it is
 // done, since their positions would be stale by then.
 
+import { isolateHistory } from "@codemirror/commands";
 import {
   Annotation,
   ChangeSet,
@@ -22,6 +25,7 @@ import {
   type Extension,
   type Range,
   type StateEffectType,
+  type Text,
   type TransactionSpec,
 } from "@codemirror/state";
 import {
@@ -37,16 +41,38 @@ import {
   charKey,
   keyFromEvent,
   type KakouneEngine,
+  type KakouneHostCommand,
   type KakouneSelections,
   type KakouneSession,
   type KakouneSessionEvent,
   type KakouneUIMessage,
 } from "kakoune-wasm";
-import { charAfter, kakouneToSelection, lineChangesToSpecs, selectionToKakoune, toCoord } from "./sync.js";
+import { PromptInput } from "./prompt-input.js";
+import {
+  charAfter,
+  diffTexts,
+  kakouneToSelection,
+  lineChangesToSpecs,
+  selectionToKakoune,
+  toCoord,
+  type TextChange,
+} from "./sync.js";
 import { KakouneUI, type KakouneStatus } from "./ui.js";
 
-export { KakouneEngine, type EngineOptions, type KakouneSelections, type KakouneShell } from "kakoune-wasm";
+export {
+  KakouneEngine,
+  type EngineOptions,
+  type KakouneHostCommand,
+  type KakouneSelections,
+  type KakouneShell,
+} from "kakoune-wasm";
 export type { KakouneStatus } from "./ui.js";
+
+/** Undo and redo of the host; return false when there was nothing to undo or redo. */
+export interface KakouneHistory {
+  undo: (view: EditorView) => boolean | void;
+  redo: (view: EditorView) => boolean | void;
+}
 
 export interface KakouneWasmOptions {
   /** A loaded engine (`await KakouneEngine.load()`); one engine can serve many editors. */
@@ -71,6 +97,27 @@ export interface KakouneWasmOptions {
    * Menus and info boxes are still drawn. Needs `statusLine` to be true.
    */
   renderStatus?: (status: KakouneStatus, view: EditorView) => void;
+  /**
+   * What `u` and `U` do, e.g. `{ undo, redo }` of `@codemirror/commands`, or
+   * those of a collaborative editor. The default is Kakoune's own undo tree,
+   * which also holds the edits made outside Kakoune: `u` would undo those of
+   * other people.
+   *
+   * With CodeMirror's history, each normal mode command is its own undo step.
+   */
+  history?: KakouneHistory;
+  /**
+   * Handles `:w`, `:q`, `:e`, `:b` and the like, which never do anything by
+   * themselves: the editor always shows the same document. Return false for a
+   * command you do not support, to show an error; so do all without `onCommand`.
+   */
+  onCommand?: (command: KakouneHostCommand, view: EditorView) => boolean | void;
+  /**
+   * Draw Kakoune's selections and cursors. Set it to false to draw them
+   * yourself, from CodeMirror's selection (`drawSelection()`, which has a caret
+   * in insert mode) or from {@link kakouneSelectionsField}. Default true.
+   */
+  drawSelection?: boolean;
   /** Receives every UI message (draw_status, menu_show, info_show...). */
   onUIMessage?: (message: KakouneUIMessage, view: EditorView) => void;
   /** Called when Kakoune's input mode changes ("normal", "insert", "prompt"...). */
@@ -110,7 +157,8 @@ export const kakouneShellBusyField: StateField<boolean> = StateField.define<bool
     return value;
   },
   provide: (field) => [
-    EditorState.readOnly.from(field),
+    // No value while idle: `false` would override a `readOnly` of the host.
+    EditorState.readOnly.computeN([field], (state) => (state.field(field) ? [true] : [])),
     EditorView.editorAttributes.from(field, (busy): Record<string, string> => (busy ? { "data-kakoune-shell-busy": "" } : {})),
   ],
 });
@@ -122,7 +170,14 @@ const refuseWhileBusy = EditorState.transactionFilter.of((tr) => {
   if (!tr.docChanged && !tr.selection) return tr;
   return tr.effects.length ? { effects: tr.effects } : [];
 });
-const setCursors: StateEffectType<{ cursors: number[]; main: number }> = StateEffect.define();
+
+interface DrawnSelections {
+  ranges: Array<[from: number, to: number]>;
+  /** Position of each selection's cursor character (Kakoune selections are inclusive). */
+  cursors: number[];
+  main: number;
+}
+const setDrawn: StateEffectType<DrawnSelections> = StateEffect.define();
 
 /** Kakoune's current input mode for this editor. */
 export const kakouneModeField: StateField<string> = StateField.define<string>({
@@ -133,13 +188,28 @@ export const kakouneModeField: StateField<string> = StateField.define<string>({
   },
 });
 
-/** Position of each selection's cursor character (Kakoune selections are inclusive). */
-const cursorsField = StateField.define<{ cursors: number[]; main: number }>({
-  create: () => ({ cursors: [0], main: 0 }),
+// An input method composes into the document whatever the mode. Only insert
+// mode takes text; anywhere else it would replace the selection. (A prompt has
+// its own field, see `PromptInput`.)
+const refuseComposition = EditorState.transactionFilter.of((tr) => {
+  if (!tr.docChanged || !tr.isUserEvent("input.type") || tr.startState.field(kakouneModeField) === "insert") return tr;
+  // Chrome also deletes the selection when a refused composition is cancelled.
+  let insertsText = false;
+  tr.changes.iterChanges((_fromA, _toA, _fromB, _toB, inserted) => (insertsText ||= inserted.length > 0));
+  return insertsText && !tr.isUserEvent("input.type.compose") ? tr : [];
+});
+
+/** Kakoune's selections, as offsets that follow the document's changes. */
+const drawnField = StateField.define<DrawnSelections>({
+  create: () => ({ ranges: [], cursors: [0], main: 0 }),
   update(value, tr) {
-    for (const e of tr.effects) if (e.is(setCursors)) return e.value;
+    for (const e of tr.effects) if (e.is(setDrawn)) return e.value;
     if (!tr.docChanged) return value;
-    return { ...value, cursors: value.cursors.map((p) => tr.changes.mapPos(p, 1)) };
+    return {
+      ranges: value.ranges.map(([from, to]) => [tr.changes.mapPos(from, 1), tr.changes.mapPos(to, -1)]),
+      cursors: value.cursors.map((p) => tr.changes.mapPos(p, 1)),
+      main: value.main,
+    };
   },
 });
 
@@ -162,12 +232,12 @@ const selectionMark = Decoration.mark({ class: "cm-kakoune-selection" });
 const cursorMark = Decoration.mark({ class: "cm-kakoune-cursor" });
 const mainCursorMark = Decoration.mark({ class: "cm-kakoune-cursor cm-kakoune-cursor-main" });
 
-const kakouneDecorations = EditorView.decorations.compute(["selection", cursorsField], (state) => {
+const kakouneDecorations = EditorView.decorations.compute([drawnField], (state) => {
   const decos: Range<Decoration>[] = [];
-  // `from < to` rather than `!empty`: mapping a range across a deleted region
-  // can invert it until Kakoune sends the real selections.
-  for (const r of state.selection.ranges) if (r.from < r.to) decos.push(selectionMark.range(r.from, r.to));
-  const { cursors, main } = state.field(cursorsField);
+  const { ranges, cursors, main } = state.field(drawnField);
+  // Mapping a range across a deleted region can invert it until Kakoune sends
+  // the real selections.
+  for (const [from, to] of ranges) if (from < to) decos.push(selectionMark.range(from, to));
   const doc = state.doc;
   cursors.forEach((pos, i) => {
     pos = Math.min(pos, doc.length);
@@ -184,6 +254,14 @@ const uis = new WeakMap<EditorView, KakouneUI>();
 const kakounePlugin = ViewPlugin.fromClass(
   class {
     session: KakouneSession | null = null;
+    /** What Kakoune's buffer holds. */
+    private buffer: Text;
+    private readOnly = false;
+    /** A mirrored transaction is being dispatched. */
+    private mirroring = false;
+    /** There is a mirrored change since insert mode was entered. */
+    private inserted = false;
+    private readonly promptInput: PromptInput;
     private size = { rows: 0, cols: 0 };
     private readonly unsubscribe: () => void;
 
@@ -195,19 +273,68 @@ const kakounePlugin = ViewPlugin.fromClass(
       });
       this.unsubscribe = engine.onShellBusy(report);
       if (engine.shellBusy) report(true);
+      this.buffer = view.state.doc;
+      this.promptInput = new PromptInput(view, {
+        keydown: (event) => void handleKeydown(event, view),
+        beforeinput: (event) => void handleBeforeInput(event, view),
+        paste: (event) => void handlePaste(event, view),
+        text: (text) => void this.session?.keys(...[...text].map(charKey)),
+        anchor: () => uis.get(view)?.promptEnd,
+      });
       this.open();
     }
 
     private open() {
-      const { engine, bufferName } = this.view.state.facet(optionsFacet);
+      const { view } = this;
+      const { engine, bufferName, history, onCommand } = view.state.facet(optionsFacet);
+      this.buffer = view.state.doc;
+      this.readOnly = false;
       this.session = engine.open({
-        text: this.view.state.doc.toString(),
+        text: this.buffer.toString(),
         name: bufferName,
         rows: this.size.rows || 24,
         cols: this.size.cols || 80,
         onEvent: (e) => this.onEvent(e),
+        onCommand: (command) => (onCommand ? onCommand(command, view) : false),
+        onUndo: history && ((kind) => history[kind](view)),
       });
+      this.updateReadOnly(view.state);
       this.measure();
+    }
+
+    /** Kakoune's own `readonly` lets motions work and explains why an edit does not. */
+    private updateReadOnly(state: EditorState) {
+      // While a shell command runs, the editor is read-only for that reason only.
+      if (state.field(kakouneShellBusyField) || state.readOnly === this.readOnly) return;
+      this.readOnly = state.readOnly;
+      this.setBufferReadOnly(this.readOnly);
+    }
+
+    private setBufferReadOnly(readOnly: boolean) {
+      void this.session?.exec(`set-option buffer readonly ${readOnly}`);
+    }
+
+    /** Make edits of the document, in `doc`'s positions, in Kakoune's buffer too. */
+    private replace(doc: Text, edits: TextChange[]) {
+      // `readonly` stops these too, but they are already in the document.
+      if (this.readOnly) this.setBufferReadOnly(false);
+      // Last to first, so that each position is still valid in Kakoune's buffer.
+      for (const { from, to, insert } of edits.reverse())
+        void this.session?.replace(...toCoord(doc, from), ...toCoord(doc, to), insert);
+      if (this.readOnly) this.setBufferReadOnly(true);
+    }
+
+    private select(state: EditorState) {
+      void this.session?.select(selectionToKakoune(state.doc, state.selection), state.selection.mainIndex);
+    }
+
+    /** Correct Kakoune's buffer if it differs from the document; returns whether it did. */
+    private correctBuffer(state: EditorState): boolean {
+      const { buffer } = this;
+      this.buffer = state.doc;
+      if (buffer.eq(state.doc)) return false;
+      this.replace(buffer, [diffTexts(buffer, state.doc)]);
+      return true;
     }
 
     private onEvent(e: KakouneSessionEvent) {
@@ -225,21 +352,45 @@ const kakounePlugin = ViewPlugin.fromClass(
         return;
       }
 
-      const spec: TransactionSpec & { effects: StateEffect<unknown>[] } = { annotations: kakouneSync.of(true), effects: [] };
-      let doc = view.state.doc;
+      const annotations: Annotation<unknown>[] = [kakouneSync.of(true)];
+      const effects: StateEffect<unknown>[] = [];
+      const spec: TransactionSpec = { annotations, effects };
+      const { state } = view;
+      const insert = (e.mode ?? state.field(kakouneModeField)) === "insert";
       if (e.changes) {
-        const changes = ChangeSet.of(lineChangesToSpecs(doc, e.changes), doc.length);
+        const changes = ChangeSet.of(lineChangesToSpecs(this.buffer, e.changes, e.selections), this.buffer.length);
         spec.changes = changes;
-        doc = changes.apply(doc);
+        this.buffer = changes.apply(this.buffer);
+        if (options.history) {
+          // One undo step per command. An insertion is one from its first change
+          // to the one that comes with the end of insert mode, if any.
+          const step = this.inserted ? (insert ? null : "after") : insert ? "before" : "full";
+          if (step) annotations.push(isolateHistory.of(step));
+        }
       }
-      if (e.selections) {
-        const { selection, cursors, mainIndex } = kakouneToSelection(doc, e.selections);
-        spec.selection = selection;
-        spec.effects.push(setCursors.of({ cursors, main: mainIndex }), setSelections.of(e.selections));
-        spec.scrollIntoView = true;
+      this.inserted = insert && (this.inserted || !!e.changes);
+      if (e.selections || e.mode) {
+        const selections = e.selections ?? state.field(kakouneSelectionsField);
+        const { selection, ranges, cursors, mainIndex } = kakouneToSelection(this.buffer, selections, insert);
+        // Kakoune confirms text selected with the mouse in insert mode: keep it.
+        const confirmed = insert && !e.mode && !e.changes &&
+          String(selectionToKakoune(state.doc, state.selection)) === String(selections.ranges);
+        if (!confirmed) spec.selection = selection;
+        effects.push(setDrawn.of({ ranges, cursors, main: mainIndex }), setSelections.of(selections));
+        spec.scrollIntoView = !!e.selections;
       }
-      if (e.mode) spec.effects.push(setMode.of(e.mode));
-      view.dispatch(spec);
+      if (e.mode) effects.push(setMode.of(e.mode));
+      this.mirroring = true;
+      try {
+        view.dispatch(spec);
+        // A filter dropped the whole transaction, but Kakoune is in that mode.
+        if (e.mode && view.state.field(kakouneModeField) !== e.mode)
+          view.dispatch({ effects: setMode.of(e.mode), annotations: kakouneSync.of(true), filter: false });
+      } finally {
+        this.mirroring = false;
+      }
+      if (this.correctBuffer(view.state)) this.select(view.state);
+      if (e.mode) this.promptInput.setActive(e.mode === "prompt");
       // After dispatch, so callbacks see the updated state.
       if (e.selections) options.onSelectionChange?.(e.selections, view);
       if (e.mode) options.onModeChange?.(e.mode, view);
@@ -247,26 +398,22 @@ const kakounePlugin = ViewPlugin.fromClass(
 
     update(update: ViewUpdate) {
       if (update.geometryChanged) this.measure();
-      const session = this.session;
-      if (!session) return;
+      // What became of a mirrored change is checked once its dispatch is done.
+      if (!this.session || this.mirroring) return;
 
+      this.updateReadOnly(update.state);
       let selectionChanged = false;
       for (const tr of update.transactions) {
         if (tr.annotation(kakouneSync)) continue;
-        if (tr.docChanged) {
-          // Forward edits made through CodeMirror. Apply them last to first so
-          // that each position is still valid in Kakoune's buffer.
-          const edits: Array<[number, number, string]> = [];
-          tr.changes.iterChanges((fromA, toA, _fromB, _toB, inserted) => edits.push([fromA, toA, inserted.toString()]));
-          for (const [from, to, text] of edits.reverse())
-            session.replace(...toCoord(tr.startState.doc, from), ...toCoord(tr.startState.doc, to), text);
+        if (tr.docChanged && this.buffer.eq(tr.startState.doc)) {
+          const edits: TextChange[] = [];
+          tr.changes.iterChanges((from, to, _fromB, _toB, inserted) => edits.push({ from, to, insert: inserted.toString() }));
+          this.replace(tr.startState.doc, edits);
+          this.buffer = tr.newDoc;
         }
         if (tr.selection) selectionChanged = true;
       }
-      if (selectionChanged) {
-        const sel = update.state.selection;
-        session.select(selectionToKakoune(update.state.doc, sel), sel.mainIndex);
-      }
+      if (this.correctBuffer(update.state) || selectionChanged) this.select(update.state);
     }
 
     private measure() {
@@ -285,6 +432,7 @@ const kakounePlugin = ViewPlugin.fromClass(
 
     destroy() {
       this.unsubscribe();
+      this.promptInput.destroy();
       this.session?.close();
       this.session = null;
     }
@@ -301,45 +449,62 @@ function sessionFor(view: EditorView) {
   return session && !session.isClosed ? session : null;
 }
 
+function handleKeydown(event: KeyboardEvent, view: EditorView): boolean {
+  const session = sessionFor(view);
+  // Let IME composition reach the text field; its result is handled there.
+  if (!session || event.isComposing || event.keyCode === 229) return false;
+  let key = keyFromEvent(event);
+  if (key === undefined && [...event.key].length === 1 && !event.ctrlKey && !event.altKey && !event.metaKey)
+    key = charKey(event.key);
+  if (key === undefined) return false;
+  event.preventDefault();
+  composedOutsideInsert.delete(view);
+  void session.keys(key);
+  return true;
+}
+
+function handleBeforeInput(event: InputEvent, view: EditorView): boolean {
+  // Virtual keyboards often skip keydown and only report text input.
+  const session = sessionFor(view);
+  if (!session || event.isComposing) return false;
+  if (composedOutsideInsert.has(view) && view.state.field(kakouneModeField) === "normal") {
+    // What an input method commits after all: text, not normal mode commands.
+  } else if (event.inputType === "insertText" && event.data) {
+    void session.keys(...[...event.data].map(charKey));
+  } else if (event.inputType === "deleteContentBackward") {
+    void session.keys("<backspace>");
+  } else if (event.inputType === "insertParagraph" || event.inputType === "insertLineBreak") {
+    void session.keys("<ret>");
+  } else {
+    return false;
+  }
+  event.preventDefault();
+  return true;
+}
+
+/** Editors whose last input was composed outside insert mode, and refused (see `refuseComposition`). */
+const composedOutsideInsert = new WeakSet<EditorView>();
+
+function handleInput(event: Event, view: EditorView): boolean {
+  if (!(event as InputEvent).isComposing || !sessionFor(view) || view.state.field(kakouneModeField) === "insert") return false;
+  composedOutsideInsert.add(view);
+  // CodeMirror puts the document's text back, which ends the composition
+  // without the event that CodeMirror waits for.
+  queueMicrotask(() => view.contentDOM.dispatchEvent(new CompositionEvent("compositionend")));
+  return false;
+}
+
+function handlePaste(event: ClipboardEvent, view: EditorView): boolean {
+  const session = sessionFor(view);
+  const text = event.clipboardData?.getData("text/plain");
+  if (!session || !text) return false;
+  event.preventDefault();
+  void session.paste(text);
+  return true;
+}
+
 const inputHandlers = Prec.highest(
-  EditorView.domEventHandlers({
-    keydown(event, view) {
-      const session = sessionFor(view);
-      // Let IME composition reach CodeMirror; the result is forwarded as an edit.
-      if (!session || event.isComposing || event.keyCode === 229) return false;
-      let key = keyFromEvent(event);
-      if (key === undefined && [...event.key].length === 1 && !event.ctrlKey && !event.altKey && !event.metaKey)
-        key = charKey(event.key);
-      if (key === undefined) return false;
-      event.preventDefault();
-      session.keys(key);
-      return true;
-    },
-    beforeinput(event, view) {
-      // Virtual keyboards often skip keydown and only report text input.
-      const session = sessionFor(view);
-      if (!session || event.isComposing) return false;
-      if (event.inputType === "insertText" && event.data) {
-        session.keys(...[...event.data].map(charKey));
-      } else if (event.inputType === "deleteContentBackward") {
-        session.keys("<backspace>");
-      } else if (event.inputType === "insertParagraph" || event.inputType === "insertLineBreak") {
-        session.keys("<ret>");
-      } else {
-        return false;
-      }
-      event.preventDefault();
-      return true;
-    },
-    paste(event, view) {
-      const session = sessionFor(view);
-      const text = event.clipboardData?.getData("text/plain");
-      if (!session || !text) return false;
-      event.preventDefault();
-      session.paste(text);
-      return true;
-    },
-  }),
+  EditorView.domEventHandlers({ keydown: handleKeydown, beforeinput: handleBeforeInput, input: handleInput, paste: handlePaste }),
 );
 
 /**
@@ -378,10 +543,12 @@ const kakounePanel = showPanel.of((view) => {
   return ui;
 });
 
-const kakouneTheme = EditorView.baseTheme({
-  // Kakoune draws its own selections and cursors.
-  "& .cm-selectionLayer, & .cm-cursorLayer": { display: "none" },
-  "& .cm-content": { caretColor: "transparent" },
+const drawnClass = EditorView.editorAttributes.of({ class: "cm-kakoune-drawn" });
+const selectionTheme = EditorView.baseTheme({
+  // In place of CodeMirror's selections and cursors. A base theme applies to
+  // every editor of the page, hence the class.
+  "&.cm-kakoune-drawn .cm-selectionLayer, &.cm-kakoune-drawn .cm-cursorLayer": { display: "none" },
+  "&.cm-kakoune-drawn .cm-content": { caretColor: "transparent" },
   ".cm-kakoune-selection": { backgroundColor: "var(--kak-selection, rgba(129, 162, 190, 0.3))" },
   ".cm-kakoune-cursor": {
     backgroundColor: "var(--kak-cursor-secondary, rgba(129, 162, 190, 0.6))",
@@ -389,11 +556,34 @@ const kakouneTheme = EditorView.baseTheme({
   },
   ".cm-kakoune-cursor-main": { backgroundColor: "var(--kak-cursor, rgba(197, 200, 198, 0.75))" },
   ".cm-kakoune-eol-cursor": { display: "inline-block", width: "1ch" },
-  "&[data-kakoune-shell-busy] .cm-content": { cursor: "progress" },
   "&[data-kakoune-mode='insert'] .cm-kakoune-cursor": {
     backgroundColor: "transparent",
     boxShadow: "inset 2px 0 0 var(--kak-insert-cursor, currentColor)",
   },
+});
+
+const kakouneTheme = EditorView.baseTheme({
+  "&[data-kakoune-shell-busy] .cm-content": { cursor: "progress" },
+  // Has the focus in prompts, and shows only what an input method composes.
+  ".cm-kakoune-prompt-input": {
+    position: "absolute",
+    left: "0",
+    bottom: "0",
+    zIndex: "201",
+    width: "1px",
+    padding: "0",
+    border: "0",
+    outline: "none",
+    resize: "none",
+    overflow: "hidden",
+    opacity: "0",
+    pointerEvents: "none",
+    font: "inherit",
+    fontFamily: "var(--kak-font, monospace)",
+    lineHeight: "var(--kak-line-height, 1.4)",
+    whiteSpace: "pre",
+  },
+  ".cm-kakoune-prompt-composing": { opacity: "1", width: "50%", color: "inherit", background: "transparent" },
   // An explicit line height: with `normal`, generic monospace rows are shorter
   // than their glyphs, and the status line paints over the last menu row's descenders.
   ".cm-kakoune-panel": { fontFamily: "var(--kak-font, monospace)", whiteSpace: "pre", position: "relative", lineHeight: "var(--kak-line-height, 1.4)" },
@@ -439,11 +629,11 @@ export function kakouneWasm(options: KakouneWasmOptions): Extension {
     kakouneSelectionsField,
     kakouneShellBusyField,
     refuseWhileBusy,
-    cursorsField,
+    refuseComposition,
+    drawnField,
     kakounePlugin,
     inputHandlers,
-    drawSelection(),
-    kakouneDecorations,
+    options.drawSelection === false ? [] : [drawSelection(), kakouneDecorations, drawnClass, selectionTheme],
     modeAttributes,
     kakouneTheme,
   ];

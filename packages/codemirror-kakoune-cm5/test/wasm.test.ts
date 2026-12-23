@@ -129,6 +129,20 @@ describe("kakouneWasm (CodeMirror 5)", () => {
     handle.destroy();
   });
 
+  it("hands commands that leave the buffer to onCommand, and refuses them without one", () => {
+    const mock = createMockEngine();
+    const cm = createEditor("abc");
+    const quit = { name: "quit" as const, force: true, args: [] };
+    kakouneWasm(cm, { engine: mock as unknown as KakouneEngine });
+    expect(mock.openCalls[0].onCommand!(quit)).toBe(false);
+
+    const onCommand = jest.fn();
+    const handle = kakouneWasm(cm, { engine: mock as unknown as KakouneEngine, onCommand });
+    expect(mock.openCalls[1].onCommand!(quit)).not.toBe(false);
+    expect(onCommand).toHaveBeenCalledWith(quit, cm);
+    handle.destroy();
+  });
+
   it("forwards keydown, paste, and beforeinput events to Kakoune", () => {
     const mock = createMockEngine();
     const cm = createEditor("abc");

@@ -78,6 +78,8 @@ const handle = kakouneWasm(editor, { engine });
   are forwarded to Kakoune, so the two stay in sync.
 - `kakouneSession(editor)?.exec("set-option global indentwidth 2")` runs Kakoune commands;
   `KakouneEngine.load({ config, kakrc, userKakrc })` configures the server.
+- `:w`, `:q`, `:e`, `:b` and the like show an error, unless you handle them:
+  `kakouneWasm(editor, { engine, onCommand: ({ name, args }) => name === "write" && save(args[0]) })`.
 - No shell exists in WebAssembly: `%sh{}`, `|`, `!` and `$` fail with an error, unless the
   engine gets one (`KakouneEngine.load({ shell, shellBuild: () => import("kakoune-wasm/shell") })`). The editor refuses host edits and
   selections while a shell command runs.
@@ -130,7 +132,10 @@ plain `background` rule, so set these variables instead:
 | `--kak-default-fg` / `--kak-default-bg` | `CanvasText` / `Canvas` | `default` colors swapped by `+r` (reverse) |
 | `--kak-font` | `monospace` | font of the panel, menus, info boxes and a detached status line |
 | `--kak-line-height` | `1.4` | their line height |
-| `--kak-selection`, `--kak-cursor`, `--kak-cursor-secondary`, `--kak-insert-cursor` | | selections and cursors in the buffer |
+| `--kak-selection` | `rgba(129, 162, 190, 0.3)` | selected text in the buffer |
+| `--kak-cursor` / `--kak-cursor-secondary` | `rgba(197, 200, 198, 0.75)` / `rgba(129, 162, 190, 0.6)` | main and other cursors |
+| `--kak-cursor-fg` | `inherit` | text under a cursor |
+| `--kak-insert-cursor` | `currentColor` | cursors in insert mode |
 
 With `statusParent`, set `--kak-font: inherit` on your bar to use its font.
 

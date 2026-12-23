@@ -16,6 +16,7 @@ import {
   charKey,
   keyFromEvent,
   type KakouneEngine,
+  type KakouneHostCommand,
   type KakouneSelections,
   type KakouneSession,
   type KakouneSessionEvent,
@@ -32,7 +33,13 @@ import {
 } from "./sync.js";
 import { KakouneCm5UI, type KakouneStatus } from "./ui.js";
 
-export { KakouneEngine, type EngineOptions, type KakouneSelections, type KakouneShell } from "kakoune-wasm";
+export {
+  KakouneEngine,
+  type EngineOptions,
+  type KakouneHostCommand,
+  type KakouneSelections,
+  type KakouneShell,
+} from "kakoune-wasm";
 export type { KakouneStatus } from "./ui.js";
 
 export interface KakouneWasmCm5Options {
@@ -58,6 +65,12 @@ export interface KakouneWasmCm5Options {
    * Menus and info boxes are still drawn. Needs `statusLine` to be true.
    */
   renderStatus?: (status: KakouneStatus, cm: CodeMirror.Editor) => void;
+  /**
+   * Handles `:w`, `:q`, `:e`, `:b` and the like, which never do anything by
+   * themselves: the editor always shows the same document. Return false for a
+   * command you do not support, to show an error; so do all without `onCommand`.
+   */
+  onCommand?: (command: KakouneHostCommand, cm: CodeMirror.Editor) => boolean | void;
   /** Receives every UI message (draw_status, menu_show, info_show...). */
   onUIMessage?: (message: KakouneUIMessage, cm: CodeMirror.Editor) => void;
   /** Called when Kakoune's input mode changes ("normal", "insert", "prompt"...). */
@@ -373,6 +386,7 @@ export function kakouneWasm(cm: CodeMirror.Editor, options: KakouneWasmCm5Option
       rows: size.rows || 24,
       cols: size.cols || 80,
       onEvent,
+      onCommand: (command) => (options.onCommand ? options.onCommand(command, cm) : false),
     });
     measure();
   }

@@ -13,6 +13,7 @@ export {
   type KakouneLine,
   type KakouneColor,
 } from "./engine.js";
+export type { KakouneHostCommand } from "./host.js";
 export {
   loadKakouneModule,
   withCString,

@@ -8,7 +8,9 @@ jest.mock("kakoune-wasm", () => ({
   ...jest.requireActual("../../kakoune-wasm/src/faces"),
 }));
 
-import { Prec, StateEffect, type Extension } from "@codemirror/state";
+import { history, redo, undo } from "@codemirror/commands";
+import { Compartment, EditorSelection, EditorState, Prec, StateEffect, type Extension } from "@codemirror/state";
+import { drawSelection } from "@codemirror/view";
 import {
   kakouneInput,
   kakouneModeField,
@@ -18,6 +20,10 @@ import {
 } from "../src/wasm";
 
 interface MockSession {
+  options: SessionOptions;
+  exec: jest.Mock;
+  replace: jest.Mock;
+  paste: jest.Mock;
   emit: (event: KakouneSessionEvent) => void;
   keys: jest.Mock;
   select: jest.Mock;
@@ -31,6 +37,7 @@ function createMockEngine() {
     onShellBusy: () => () => {},
     open(options: SessionOptions) {
       const session = {
+        options,
         isClosed: false,
         keys: jest.fn(),
         paste: jest.fn(),
@@ -48,11 +55,11 @@ function createMockEngine() {
   return { engine: engine as unknown as KakouneEngine, sessions };
 }
 
-function createView(doc: string, options: Omit<KakouneWasmOptions, "engine">) {
+function createView(doc: string, options: Omit<KakouneWasmOptions, "engine">, extensions: Extension = []) {
   const mock = createMockEngine();
   const parent = document.createElement("div");
   document.body.append(parent);
-  const view = new EditorView({ doc, parent, extensions: [kakouneWasm({ engine: mock.engine, ...options })] });
+  const view = new EditorView({ doc, parent, extensions: [kakouneWasm({ engine: mock.engine, ...options }), extensions] });
   return { view, session: mock.sessions[0] };
 }
 
@@ -260,6 +267,244 @@ describe("kakouneWasm (CodeMirror 6) key precedence", () => {
     });
     view.contentDOM.dispatchEvent(enter());
     expect(hostKeys).toHaveBeenCalledTimes(1);
+    view.destroy();
+  });
+});
+
+describe("kakouneWasm (CodeMirror 6) history of the host", () => {
+  const cursor = (col: number) => ({ main: 0, ranges: [[0, col, 0, col]] as [number, number, number, number][] });
+
+  it("leaves undo to Kakoune by default", () => {
+    const { view, session } = createView("abc", {});
+    expect(session.options.onUndo).toBeUndefined();
+    view.destroy();
+  });
+
+  it("undoes with the host's history, and sends the result to Kakoune", () => {
+    const { view, session } = createView("abc", { history: { undo, redo } }, history());
+    session.emit({ changes: [[0, 1, "bc\n"]], selections: cursor(0) });
+
+    expect(session.options.onUndo!("undo")).toBe(true);
+    expect(view.state.doc.toString()).toBe("abc");
+    expect(session.replace).toHaveBeenCalledWith(0, 0, 0, 0, "a");
+    expect(session.options.onUndo!("undo")).toBe(false);
+    expect(session.options.onUndo!("redo")).toBe(true);
+    expect(view.state.doc.toString()).toBe("bc");
+    view.destroy();
+  });
+
+  it("makes each command and each insertion one step", () => {
+    const { view, session } = createView("abcdef", { history: { undo, redo } }, history());
+    const steps = () => {
+      const docs = [];
+      while (undo(view)) docs.push(view.state.doc.toString());
+      return docs;
+    };
+    session.emit({ changes: [[0, 1, "bcdef\n"]], selections: cursor(0) });
+    session.emit({ changes: [[0, 1, "cdef\n"]], selections: cursor(0) });
+    // `cxy<esc>`, the last character in one go with the <esc>, then `d`.
+    session.emit({ changes: [[0, 1, "def\n"]], mode: "insert" });
+    session.emit({ changes: [[0, 1, "xdef\n"]], selections: cursor(1) });
+    session.emit({ changes: [[0, 1, "xydef\n"]], selections: cursor(2), mode: "normal" });
+    session.emit({ changes: [[0, 1, "xyef\n"]] });
+    expect(steps()).toEqual(["xydef", "cdef", "bcdef", "abcdef"]);
+    view.destroy();
+  });
+});
+
+describe("kakouneWasm (CodeMirror 6) commands", () => {
+  it("refuses commands that leave the buffer when there is no onCommand", () => {
+    const { view, session } = createView("abc", {});
+    expect(session.options.onCommand!({ name: "quit", force: false, args: [] })).toBe(false);
+    view.destroy();
+  });
+
+  it("hands them to onCommand", () => {
+    const onCommand = jest.fn((command) => command.name === "write");
+    const { view, session } = createView("abc", { onCommand });
+    const write = { name: "write" as const, force: false, args: ["x.md"] };
+    expect(session.options.onCommand!(write)).toBe(true);
+    expect(onCommand).toHaveBeenCalledWith(write, view);
+    expect(session.options.onCommand!({ name: "edit", force: false, args: [] })).toBe(false);
+    view.destroy();
+  });
+});
+
+describe("kakouneWasm (CodeMirror 6) edits the document does not take", () => {
+  const deleteAll: KakouneSessionEvent = { changes: [[0, 1, "\n"]], selections: { main: 0, ranges: [[0, 0, 0, 0]] } };
+
+  it("puts the text back in Kakoune when a filter drops a change", () => {
+    const { view, session } = createView("one two", {}, EditorState.changeFilter.of(() => false));
+    session.emit(deleteAll);
+    expect(view.state.doc.toString()).toBe("one two");
+    expect(session.replace.mock.calls).toEqual([[0, 0, 0, 0, "one two"]]);
+    expect(session.select).toHaveBeenCalledTimes(1);
+    view.destroy();
+  });
+
+  it("sends only what differs when a filter protects a part of the document", () => {
+    const { view, session } = createView("one two", {}, EditorState.changeFilter.of(() => [0, 4]));
+    session.emit(deleteAll);
+    expect(view.state.doc.toString()).toBe("one ");
+    expect(session.replace.mock.calls).toEqual([[0, 0, 0, 0, "one "]]);
+    view.destroy();
+  });
+
+  it("follows a filter that adds to a change", () => {
+    const { view, session } = createView("a😀b", {}, EditorState.transactionFilter.of((tr) =>
+      tr.docChanged ? [tr, { changes: { from: 1, to: 3, insert: "😁" }, sequential: true }] : tr));
+    session.emit({ changes: [[0, 1, "a😀bc\n"]] });
+    expect(view.state.doc.toString()).toBe("a😁bc");
+    // Whole characters: these emoji have the same first UTF-16 half.
+    expect(session.replace.mock.calls).toEqual([[0, 1, 0, 3, "😁"]]);
+    view.destroy();
+  });
+
+  it("keeps Kakoune's mode when a filter drops the transaction", () => {
+    const { view, session } = createView("one", {}, EditorState.transactionFilter.of((tr) => (tr.docChanged ? [] : tr)));
+    session.emit({ ...deleteAll, mode: "insert" });
+    expect(view.state.field(kakouneModeField)).toBe("insert");
+    view.destroy();
+  });
+
+  it("sends an edit once when all is well", () => {
+    const { view, session } = createView("one", {});
+    session.emit({ changes: [[0, 1, "ne\n"]] });
+    expect(session.replace).not.toHaveBeenCalled();
+    view.dispatch({ changes: [{ from: 0, insert: "x" }, { from: 2, insert: "y" }] });
+    expect(session.replace.mock.calls).toEqual([[0, 2, 0, 2, "y"], [0, 0, 0, 0, "x"]]);
+    view.destroy();
+  });
+});
+
+describe("kakouneWasm (CodeMirror 6) read-only editors", () => {
+  const readonly = (session: MockSession) => session.exec.mock.calls.map(([command]) => command.replace("set-option buffer readonly ", ""));
+
+  it("follows the editor's readOnly, wherever it is in the config", () => {
+    const compartment = new Compartment();
+    const { view, session } = createView("one", {}, compartment.of(EditorState.readOnly.of(true)));
+    expect(view.state.readOnly).toBe(true);
+    expect(readonly(session)).toEqual(["true"]);
+    view.dispatch({ effects: compartment.reconfigure([]) });
+    expect(readonly(session)).toEqual(["true", "false"]);
+    view.destroy();
+  });
+
+  it("still sends the host's edits to Kakoune", () => {
+    const { view, session } = createView("one", {}, EditorState.readOnly.of(true));
+    session.exec.mockClear();
+    view.dispatch({ changes: { from: 0, insert: "x" } });
+    expect(readonly(session)).toEqual(["false", "true"]);
+    const [off, on] = session.exec.mock.invocationCallOrder;
+    const [edit] = session.replace.mock.invocationCallOrder;
+    expect(off < edit && edit < on).toBe(true);
+    view.destroy();
+  });
+});
+
+describe("kakouneWasm (CodeMirror 6) selection drawing", () => {
+  const selections = { main: 0, ranges: [[0, 0, 0, 3]] as [number, number, number, number][] };
+
+  it("can be left to the host", () => {
+    const { view, session } = createView("one two", { drawSelection: false }, drawSelection());
+    session.emit({ selections });
+    expect(view.state.selection.main).toMatchObject({ anchor: 0, head: 4 });
+    expect(view.dom.querySelector(".cm-kakoune-cursor, .cm-kakoune-selection")).toBeNull();
+    expect(view.dom.classList.contains("cm-kakoune-drawn")).toBe(false);
+    view.destroy();
+  });
+
+  it("gives CodeMirror a caret in insert mode, and still shows Kakoune's selection", () => {
+    const { view, session } = createView("one two", {});
+    session.emit({ selections: { main: 0, ranges: [[0, 3, 0, 0]] } });
+    session.emit({ mode: "insert" });
+    expect(view.state.selection.main).toMatchObject({ anchor: 0, head: 0 });
+    expect(view.dom.querySelector(".cm-kakoune-selection")!.textContent).toBe("one ");
+    session.emit({ mode: "normal" });
+    expect(view.state.selection.main).toMatchObject({ anchor: 4, head: 0 });
+    view.destroy();
+  });
+
+  it("keeps text selected with the mouse in insert mode", () => {
+    const { view, session } = createView("one two", {});
+    session.emit({ mode: "insert" });
+    view.dispatch({ selection: EditorSelection.single(0, 3) });
+    expect(session.select).toHaveBeenCalledWith([[0, 0, 0, 2]], 0);
+    session.emit({ selections: { main: 0, ranges: [[0, 0, 0, 2]] } });
+    expect(view.state.selection.main).toMatchObject({ anchor: 0, head: 3 });
+    view.destroy();
+  });
+});
+
+describe("kakouneWasm (CodeMirror 6) input methods", () => {
+  const compose = { changes: { from: 0, to: 3, insert: "你" }, userEvent: "input.type.compose" };
+
+  it("takes composed text in insert mode only", () => {
+    const { view, session } = createView("one", {});
+    view.dispatch(compose);
+    expect(view.state.doc.toString()).toBe("one");
+    // What Chrome does when the refused composition is cancelled.
+    view.dispatch({ changes: { from: 0, to: 3 }, userEvent: "input.type" });
+    expect(view.state.doc.toString()).toBe("one");
+    // A spelling correction is not a composition.
+    view.dispatch({ changes: { from: 0, to: 3, insert: "won" }, userEvent: "input.type" });
+    expect(view.state.doc.toString()).toBe("won");
+
+    session.emit({ mode: "insert" });
+    view.dispatch(compose);
+    expect(view.state.doc.toString()).toBe("你");
+    view.destroy();
+  });
+
+  it("ends a refused composition, and does not run its text as commands", async () => {
+    const { view, session } = createView("one", {});
+    const ended = jest.fn();
+    view.contentDOM.addEventListener("compositionend", ended);
+    const input = (type: string, init: InputEventInit) =>
+      view.contentDOM.dispatchEvent(new InputEvent(type, { bubbles: true, cancelable: true, ...init }));
+    input("input", { inputType: "insertCompositionText", data: "wo", isComposing: true });
+    await Promise.resolve();
+    expect(ended).toHaveBeenCalledTimes(1);
+    expect(input("beforeinput", { inputType: "insertText", data: "wo" })).toBe(false);
+    expect(session.keys).not.toHaveBeenCalled();
+
+    // CodeMirror ignores a key right after a composition in Safari, which jsdom resembles.
+    await new Promise((resolve) => setTimeout(resolve, 110));
+    view.contentDOM.dispatchEvent(new KeyboardEvent("keydown", { key: "d", bubbles: true, cancelable: true }));
+    input("beforeinput", { inputType: "insertText", data: "w" });
+    expect(session.keys.mock.calls).toEqual([["d"], ["w"]]);
+    view.destroy();
+  });
+
+  it("composes in a field of the prompt, which has the focus while it is open", () => {
+    const { view, session } = createView("one", {});
+    const field = view.dom.querySelector<HTMLTextAreaElement>(".cm-kakoune-prompt-input")!;
+    jest.spyOn(document, "hasFocus").mockReturnValue(true);
+    view.focus();
+    session.emit({ mode: "prompt" });
+    expect(document.activeElement).toBe(field);
+
+    field.dispatchEvent(new KeyboardEvent("keydown", { key: "a", bubbles: true, cancelable: true }));
+    field.value = "你<";
+    const end = new Event("compositionend");
+    field.dispatchEvent(Object.assign(end, { data: "你<" }));
+    expect(session.keys.mock.calls).toEqual([["a"], ["你", "<"]]);
+    expect(field.value).toBe("");
+
+    session.emit({ mode: "normal" });
+    expect(document.activeElement).toBe(view.contentDOM);
+    view.destroy();
+  });
+
+  it("does not take the focus from another element for a prompt", () => {
+    const { view, session } = createView("one", {});
+    const other = document.createElement("input");
+    document.body.append(other);
+    other.focus();
+    session.emit({ mode: "prompt" });
+    expect(document.activeElement).toBe(other);
+    session.emit({ mode: "normal" });
+    expect(document.activeElement).toBe(other);
     view.destroy();
   });
 });
