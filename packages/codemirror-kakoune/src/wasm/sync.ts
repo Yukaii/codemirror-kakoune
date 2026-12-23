@@ -76,6 +76,74 @@ function trimChange(from: number, before: string, after: string, cursor = -1): T
   return { from: from + start, to: from + before.length - end, insert: after.slice(start, after.length - end) };
 }
 
+/** How much of the text has to be the same again for a change to end (less after a small one). */
+const SAME = 4;
+/** How far to look for that, in both texts together. */
+const NEAR = 64;
+/** Longer changes are found by this much text, up to this many times. */
+const FAR = 32;
+const MAX_FAR = 200;
+
+/**
+ * Splits a replacement into the parts that differ. Joining lines, say, is
+ * reported as one new line for all of them; an edit that someone else makes in
+ * that text at the same time would have no place in it.
+ *
+ * This goes through both texts once, and does not always find the shortest
+ * changes, but the lines can be long.
+ */
+function splitChange({ from, to, insert: b }: TextChange, a: string): TextChange[] {
+  if (!a || !b) return [{ from, to, insert: b }];
+  const splitsPair = (text: string, pos: number) =>
+    pos > 0 && pos < text.length && isHighSurrogate(text.charCodeAt(pos - 1)) && (text.charCodeAt(pos) & 0xfc00) === 0xdc00;
+  const sameAt = (i: number, j: number, length = SAME) => {
+    for (let k = 0; k < length; k++) if (a[i + k] !== b[j + k]) return false; // both are undefined at the end
+    return !splitsPair(a, i) && !splitsPair(b, j);
+  };
+  let searches = 0;
+  const nextSame = (i: number, j: number): [number, number] | null => {
+    for (let d = 1; d <= NEAR; d++)
+      for (let di = Math.max(0, d - (b.length - j)); di <= Math.min(d, a.length - i); di++)
+        if (sameAt(i + di, j + d - di, Math.min(d + 1, SAME))) return [i + di, j + d - di];
+    if (searches++ >= MAX_FAR) return null;
+    const removed = j + FAR <= b.length ? a.indexOf(b.slice(j, j + FAR), i) : -1;
+    const added = i + FAR <= a.length ? b.indexOf(a.slice(i, i + FAR), j) : -1;
+    if (removed >= 0 && (added < 0 || removed - i <= added - j) && sameAt(removed, j)) return [removed, j];
+    return added >= 0 && sameAt(i, added) ? [i, added] : null;
+  };
+
+  const changes: TextChange[] = [];
+  let i = 0, j = 0;
+  while (i < a.length || j < b.length) {
+    if (a[i] === b[j]) {
+      i++;
+      j++;
+      continue;
+    }
+    if (splitsPair(a, i) || splitsPair(b, j)) {
+      i--;
+      j--;
+    }
+    const [i2, j2] = nextSame(i, j) ?? [a.length, b.length];
+    changes.push({ from: from + i, to: from + i2, insert: b.slice(j, j2) });
+    i = i2;
+    j = j2;
+  }
+  return changes;
+}
+
+/**
+ * Widens an edit that begins or ends between the halves of a surrogate pair of
+ * `doc`: Kakoune addresses whole characters.
+ */
+export function wholeCharacters(doc: Text, { from, to, insert }: TextChange): TextChange {
+  const isInPair = (pos: number) =>
+    pos > 0 && isHighSurrogate(doc.sliceString(pos - 1, pos).charCodeAt(0)) && (doc.sliceString(pos, pos + 1).charCodeAt(0) & 0xfc00) === 0xdc00;
+  if (isInPair(from)) insert = doc.sliceString(--from, from + 1) + insert;
+  if (isInPair(to)) insert += doc.sliceString(to, ++to);
+  return { from, to, insert };
+}
+
 /**
  * Convert Kakoune line changes into CodeMirror change specs on `doc`. Kakoune
  * reports whole lines; only what differs in them is replaced, which keeps other
@@ -106,19 +174,24 @@ export function lineChangesToSpecs(
   };
 
   let added = 0; // lines, by the changes before this one
-  return changes.map(([line, removed, text]) => {
+  const trim = (from: number, before: string, after: string, cursor: number) => {
+    const change = trimChange(from, before, after, cursor);
+    return splitChange(change, before.slice(change.from - from, change.to - from));
+  };
+
+  return changes.flatMap(([line, removed, text]) => {
     const lines = text.split("\n").slice(0, -1);
     const cursor = lastCursor(line + added, lines);
     added += lines.length - removed;
     let from = lineStart(line);
     let to = lineStart(line + removed);
     let insert = text;
-    if (to <= len) return trimChange(from, doc.sliceString(from, to), insert, cursor);
+    if (to <= len) return trim(from, doc.sliceString(from, to), insert, cursor);
 
     // The change reaches the virtual final "\n" that the doc does not have.
     if (from > len) {
       // Lines appended after the last line: "a" -> "a\nnew".
-      return { from: len, to: len, insert: insert ? "\n" + insert.slice(0, -1) : "" };
+      return [{ from: len, to: len, insert: insert ? "\n" + insert.slice(0, -1) : "" }];
     }
     to = len;
     if (insert) {
@@ -126,7 +199,7 @@ export function lineChangesToSpecs(
     } else if (from > 0) {
       from -= 1; // last lines deleted: the previous line loses its "\n"
     }
-    return trimChange(from, doc.sliceString(from, to), insert, cursor);
+    return trim(from, doc.sliceString(from, to), insert, cursor);
   });
 }
 
@@ -151,32 +224,49 @@ export interface ConvertedSelections {
   ranges: Array<[from: number, to: number]>;
   /** Offset of each selection's cursor character (Kakoune draws these as block cursors). */
   cursors: number[];
+  /** Offset of the character at the other end. */
+  anchors: number[];
   mainIndex: number;
+}
+
+export interface SelectionOptions {
+  /** Kakoune is in insert mode. */
+  insert?: boolean;
+  /** A selection of one character is a caret before it. */
+  caret?: boolean;
+  /** Changes of the document that Kakoune does not have yet. */
+  then?: ChangeSet | null;
 }
 
 /**
  * Kakoune selections -> CodeMirror selection, for a doc already in sync but
- * for `then`, changes that Kakoune does not have yet.
+ * for `then`.
  *
  * In insert mode CodeMirror gets a caret where Kakoune inserts, before the
  * cursor character: text from an input method replaces CodeMirror's selection.
  */
-export function kakouneToSelection(doc: Text, sels: KakouneSelections, insert = false, then: ChangeSet | null = null): ConvertedSelections {
+export function kakouneToSelection(doc: Text, sels: KakouneSelections, { insert, caret, then }: SelectionOptions = {}): ConvertedSelections {
   const cursors: number[] = [];
+  const anchors: number[] = [];
   const map = (pos: number) => (then ? then.mapPos(pos) : pos);
   const ranges = sels.ranges.map(([al, ac, cl, cc]) => {
     const anchor = toOffset(doc, al, ac);
     const cursor = toOffset(doc, cl, cc);
     cursors.push(map(cursor));
+    anchors.push(map(anchor));
     return cursor >= anchor
       ? EditorSelection.range(map(anchor), map(charAfter(doc, cursor)))
       : EditorSelection.range(map(charAfter(doc, anchor)), map(cursor));
   });
   const mainIndex = Math.min(sels.main, ranges.length - 1);
   return {
-    selection: EditorSelection.create(insert ? cursors.map((pos) => EditorSelection.cursor(pos)) : ranges, mainIndex),
+    selection: EditorSelection.create(
+      ranges.map((range, i) => (insert || (caret && anchors[i] === cursors[i]) ? EditorSelection.cursor(cursors[i]) : range)),
+      mainIndex,
+    ),
     ranges: ranges.map((r) => [r.from, r.to]),
     cursors,
+    anchors,
     mainIndex,
   };
 }

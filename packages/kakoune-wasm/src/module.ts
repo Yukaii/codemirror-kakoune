@@ -13,6 +13,8 @@ export interface EmscriptenFS {
   syncfs(populate: boolean, callback: (err: unknown) => void): void;
   writeFile(path: string, data: string): void;
   readFile(path: string, opts: { encoding: "utf8" }): string;
+  readFile(path: string): Uint8Array;
+  unlink(path: string): void;
   readdir(path: string): string[];
   analyzePath(path: string): { exists: boolean };
   chdir(path: string): void;

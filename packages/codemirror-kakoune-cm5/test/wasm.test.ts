@@ -3,16 +3,7 @@ import type { KakouneEngine, KakouneSessionEvent, SessionOptions } from "kakoune
 
 jest.mock("kakoune-wasm", () => ({
   KakouneEngine: class {},
-  charKey: (ch: string) => (ch === "<" ? "<lt>" : ch),
-  keyFromEvent: (e: KeyboardEvent) => {
-    if (e.isComposing || e.key === "Dead" || e.key === "Process") return undefined;
-    if (e.key === "Enter") return "<ret>";
-    if (e.key === "Escape") return "<esc>";
-    if (e.key === "Backspace") return "<backspace>";
-    if (e.ctrlKey && e.key.length === 1) return `<c-${e.key.toLowerCase()}>`;
-    if (e.altKey && e.key.length === 1) return `<a-${e.key}>`;
-    return undefined;
-  },
+  ...jest.requireActual("../../kakoune-wasm/src/keys"),
   ...jest.requireActual("../../kakoune-wasm/src/faces"),
 }));
 
@@ -179,6 +170,32 @@ describe("kakouneWasm (CodeMirror 5)", () => {
     expect(beforeInput.defaultPrevented).toBe(true);
     expect(session.keys).toHaveBeenCalledWith("h", "i");
 
+    handle.destroy();
+  });
+
+  it("types characters of AltGr", () => {
+    jest.spyOn(navigator, "platform", "get").mockReturnValue("Win32");
+    const mock = createMockEngine();
+    const cm = createEditor("");
+    const handle = kakouneWasm(cm, { engine: mock as unknown as KakouneEngine });
+    const { sessions } = mock;
+    const init = { key: "@", code: "KeyQ", ctrlKey: true, altKey: true, modifierAltGraph: true, bubbles: true, cancelable: true };
+    cm.getInputField().dispatchEvent(new KeyboardEvent("keydown", init as KeyboardEventInit));
+    expect(sessions[0].keys.mock.calls).toEqual([["@"]]);
+    handle.destroy();
+  });
+
+  it("scrolls for the user's own input only", () => {
+    const mock = createMockEngine();
+    const cm = createEditor("one\ntwo");
+    const handle = kakouneWasm(cm, { engine: mock as unknown as KakouneEngine });
+    const { sessions } = mock;
+    const scroll = jest.spyOn(cm, "scrollIntoView");
+    const selections = { main: 0, ranges: [[1, 0, 1, 0]] as [number, number, number, number][] };
+    sessions[0].emit({ selections });
+    expect(scroll).not.toHaveBeenCalled();
+    sessions[0].emit({ selections, input: true });
+    expect(scroll).toHaveBeenCalledTimes(1);
     handle.destroy();
   });
 

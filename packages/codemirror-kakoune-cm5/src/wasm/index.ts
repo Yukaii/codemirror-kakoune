@@ -14,6 +14,7 @@
 import type CodeMirror from "codemirror";
 import {
   charKey,
+  isTextKey,
   keyFromEvent,
   type KakouneEngine,
   type KakouneHostCommand,
@@ -368,7 +369,8 @@ export function kakouneWasm(cm: CodeMirror.Editor, options: KakouneWasmCm5Option
           doc.setSelections(converted.ranges, converted.mainIndex, { origin: KAKOUNE_SYNC_ORIGIN });
           renderMarks(converted.ranges, converted.cursors, converted.mainIndex);
           const mainRange = converted.ranges[converted.mainIndex];
-          if (mainRange) cm.scrollIntoView(mainRange.head);
+          // Not for another person's edit: someone may be reading elsewhere.
+          if (mainRange && e.input) cm.scrollIntoView(mainRange.head);
           const current = doc.listSelections();
           lastMirroredSig = selectionSignature(selectionToKakoune(doc, current), converted.mainIndex);
           selections = e.selections;
@@ -400,10 +402,7 @@ export function kakouneWasm(cm: CodeMirror.Editor, options: KakouneWasmCm5Option
     const s = activeSession();
     // Let IME composition reach CodeMirror; the result is forwarded as an edit.
     if (!s || event.isComposing || event.keyCode === 229) return;
-    let key = keyFromEvent(event);
-    if (key === undefined && [...event.key].length === 1 && !event.ctrlKey && !event.altKey && !event.metaKey) {
-      key = charKey(event.key);
-    }
+    const key = keyFromEvent(event) ?? (isTextKey(event) ? charKey(event.key) : undefined);
     if (key === undefined) return;
     event.preventDefault();
     event.stopPropagation();

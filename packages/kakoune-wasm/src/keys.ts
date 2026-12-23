@@ -28,6 +28,20 @@ function charFromCode(e: KeyboardEvent): string | undefined {
   return pair && pair[e.shiftKey ? 1 : 0];
 }
 
+/**
+ * Whether the key types a character with AltGr, such as "@" with AltGr+Q. On
+ * Windows, Ctrl and Alt are reported as held then. On macOS some browsers
+ * report Option as AltGraph, but there it is Kakoune's Alt.
+ */
+function isAltGraph(e: KeyboardEvent): boolean {
+  return [...e.key].length === 1 && e.getModifierState("AltGraph") && !/Mac|iP(hone|ad|od)/.test(navigator.platform);
+}
+
+/** Whether the key is a character to type, not a shortcut. */
+export function isTextKey(e: KeyboardEvent): boolean {
+  return [...e.key].length === 1 && !e.metaKey && ((!e.ctrlKey && !e.altKey) || isAltGraph(e));
+}
+
 /** A single typed character, as a key string. */
 export function charKey(ch: string): string {
   return ch === "<" ? "<lt>" : ch;
@@ -47,7 +61,7 @@ export function keyFromEvent(e: KeyboardEvent): string | undefined {
     const mods = (e.ctrlKey ? "c-" : "") + (e.altKey ? "a-" : "") + (e.shiftKey ? "s-" : "");
     return `<${mods}${named}>`;
   }
-  if (!e.ctrlKey && !e.altKey) return undefined; // printable: handled by the input event
+  if ((!e.ctrlKey && !e.altKey) || isAltGraph(e)) return undefined; // printable: handled by the input event
 
   let ch = e.altKey ? (charFromCode(e) ?? e.key) : e.key;
   if (ch.length !== 1) return undefined;

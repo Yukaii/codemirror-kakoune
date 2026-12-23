@@ -25,6 +25,7 @@ const session = engine.open({                // one client + scratch buffer per 
     // e.changes:    [[line, removedLines, "replacement lines\n"], ...]
     // e.selections: { main, ranges: [[anchorLine, anchorCol, cursorLine, cursorCol], ...] } (inclusive, UTF-16)
     // e.mode:       "normal" | "insert" | "prompt" | ...
+    // e.input:      true if keys, pasted text or a command led to it: scroll to the cursor only then
     // e.ui:         status line / menu / info box messages (Kakoune's JSON UI, minus draw)
   },
 });
@@ -32,6 +33,7 @@ session.keys("w", "c", "Kakoune", "<esc>");
 session.replace(0, 0, 0, 0, "edit made by the host ");  // host edits flow back in
 session.select([[0, 0, 0, 4]]);
 session.exec("set-option buffer tabstop 2");
+await session.text();                        // what Kakoune has, to check it against the host's text
 ```
 
 Sessions share registers, options and hooks, like `kak -c` clients of one server.
@@ -60,8 +62,9 @@ filesystem, and an alias to `kill!` stops the engine.
 A session ends (`e.exit`) when its client quits or its buffer is deleted, from wherever that
 happens. `kakouneWasm()` of the CodeMirror packages then opens a new one from the document.
 
-Known limits: a NUL character ends the text Kakoune gets, and half of a surrogate pair becomes
-U+FFFD.
+Kakoune can't hold a NUL character or half of a surrogate pair. It gets a noncharacter
+(U+FDD0 to U+FDEF) for each instead, which `session` turns back, so the host's text stays whole.
+Of more than 31 different ones in one engine, the rest are U+FFFD in the lines that Kakoune changes.
 
 ## Your kakrc
 

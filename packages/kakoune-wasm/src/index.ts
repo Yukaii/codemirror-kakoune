@@ -30,7 +30,7 @@ export {
   type ShellRequest,
   type ShellResult,
 } from "./module.js";
-export { keyFromEvent, charKey } from "./keys.js";
+export { keyFromEvent, charKey, isTextKey } from "./keys.js";
 export {
   checkKakrc,
   splitKakrc,

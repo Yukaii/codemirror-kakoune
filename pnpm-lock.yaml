@@ -177,6 +177,9 @@ importers:
       '@codemirror/commands':
         specifier: ^6.10.3
         version: 6.11.2
+      '@codemirror/language':
+        specifier: ^6.13.1
+        version: 6.13.1
       '@codemirror/search':
         specifier: ^6.7.0
         version: 6.7.3

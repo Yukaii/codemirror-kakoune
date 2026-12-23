@@ -10,6 +10,7 @@
 // queued and run one at a time, in order, and the host's editors should not
 // change the document until the shell is done (see `onShellBusy`).
 
+import { CharacterTable } from "./characters.js";
 import {
   COMMANDS_SCRIPT,
   HOST_SCRIPT,
@@ -49,6 +50,13 @@ export interface KakouneSessionEvent {
   selections?: KakouneSelections;
   /** Name of the active input mode: "normal", "insert", "prompt", "menu", "next-key"... */
   mode?: string;
+  /**
+   * True with changes, selections or a mode that keys, pasted text or a command
+   * led to, as opposed to an edit or selections from the host. A host should
+   * scroll to the cursor only then: someone may be reading elsewhere while
+   * another person edits.
+   */
+  input?: boolean;
   ui?: KakouneUIMessage;
   /** The client quit (e.g. `:q`) or its buffer was deleted; the session is dead. */
   exit?: number;
@@ -164,6 +172,8 @@ export class KakouneEngine {
    * changes before it makes others.
    */
   private readonly inputs: Array<(mod: KakouneModule) => MaybePromise<unknown>> = [];
+  /** @internal For the characters that Kakoune can't hold. */
+  readonly characters = new CharacterTable();
   /** `COMMANDS_SCRIPT` was run. */
   private commandsReplaced = false;
   private readonly busyListeners = new Set<(busy: boolean) => void>();
@@ -176,7 +186,7 @@ export class KakouneEngine {
         session = this.opening;
         this.register(session, id);
       }
-      if (session) this.events.push([session, JSON.parse(json) as KakouneSessionEvent]);
+      if (session) this.events.push([session, this.parseEvent(json)]);
     };
   }
 
@@ -210,7 +220,7 @@ export class KakouneEngine {
     }
     // Kakoune's last line always ends with "\n"; the host document's does not
     // (a host doc "a\n" has two lines, "a" and ""), so one is always added.
-    const text = options.text + "\n";
+    const text = this.characters.encode(options.text) + "\n";
     const opened = this.run((m) => withCStrings(m, [options.name ?? "", text, setup], (name, content, script) => {
       this.opening = session;
       return then(m._kak_bridge_open(name, content, options.rows ?? 24, options.cols ?? 80) as MaybePromise<number>, (id) => {
@@ -312,6 +322,12 @@ export class KakouneEngine {
     queueMicrotask(this.tick);
   }
 
+  private parseEvent(json: string): KakouneSessionEvent {
+    // Rarely needed, and slower: the reviver sees every value.
+    return JSON.parse(json, this.characters.decode(json) === json ? undefined
+      : (_key, value: unknown) => (typeof value === "string" ? this.characters.decode(value) : value)) as KakouneSessionEvent;
+  }
+
   private register(session: KakouneSession, id: number) {
     session.id = id;
     this.sessions.set(id, session);
@@ -319,7 +335,8 @@ export class KakouneEngine {
 
   /** A message from Kakoune; the command that sent it is still running. */
   private receive(message: HostMessage) {
-    const { client, kind, args } = message;
+    const { client, kind } = message;
+    const args = (message.args = message.args.map((arg) => this.characters.decode(arg)));
     // Its own client may be showing another buffer; a message without a client
     // is about the buffer.
     const session = kind === "renamed" ? this.clients.get(args[0])
@@ -363,7 +380,8 @@ export class KakouneEngine {
     queueMicrotask(this.deliverEvents); // Kakoune is suspended by then
     if (this.shellCalls++ === 0) this.busyListeners.forEach((l) => l(true));
     try {
-      return await shell(request);
+      const { stdout, ...result } = await shell({ ...request, input: this.characters.decode(request.input) });
+      return { stdout: this.characters.encode(stdout), ...result };
     } finally {
       if (--this.shellCalls === 0) this.busyListeners.forEach((l) => l(false));
     }
@@ -386,7 +404,10 @@ export class KakouneEngine {
       const following = this.inputs.shift();
       if (following) this.step(following);
     };
-    const next = this.run((m) => then(input?.(m), () => m._kak_tick() as MaybePromise<number>));
+    const next = this.run((m) => then(input?.(m), () => {
+      for (const session of this.sessions.values()) session.startTick();
+      return m._kak_tick() as MaybePromise<number>;
+    }));
     if (next instanceof Promise) void next.then(after);
     else after(next);
   }
@@ -400,6 +421,9 @@ export class KakouneSession {
   bufferName = "";
   /** The `onCommand` call that is not done yet, and those waiting for it. */
   private pendingCommands: Promise<void> | null = null;
+  /** Kakoune got keys, pasted text or a command since the last tick began, and before that. */
+  private acted = false;
+  private wasActed = false;
   /** The tick of the last command that the host refused. */
   private refusedTick = 0;
 
@@ -413,7 +437,14 @@ export class KakouneSession {
       this.close();
       this.ended("quit");
     }
+    if (this.wasActed && !event.ui && event.exit === undefined) event.input = true;
     this.options.onEvent(event);
+  }
+
+  /** @internal */
+  startTick() {
+    this.wasActed = this.acted;
+    this.acted = false;
   }
 
   /** Tells the host what ended the session, unless it was the host. */
@@ -430,7 +461,7 @@ export class KakouneSession {
     }
     if (this.closed) return;
     if (kind === "display") {
-      if (onCommand && args[0] !== this.bufferName) void this.exec(showBuffer(this.bufferName));
+      if (onCommand && args[0] !== this.bufferName) void this.configure(showBuffer(this.bufferName));
     } else if (kind === "command") {
       const run = () => this.runCommand(args, hostCommands(args), tick);
       const done = this.pendingCommands ? this.pendingCommands.then(run) : run();
@@ -477,7 +508,7 @@ export class KakouneSession {
   }
 
   private showError(message: string) {
-    return this.exec(`echo -markup ${quoteKakoune(`{Error}${message}`)}`);
+    return this.configure(`echo -markup ${quoteKakoune(`{Error}${message}`)}`);
   }
 
   get isClosed() {
@@ -485,16 +516,20 @@ export class KakouneSession {
   }
 
   /** Resolves once Kakoune has handled the call (right away without a shell). */
-  private call(fn: (mod: KakouneModule) => MaybePromise<unknown>, input?: "keys" | "paste"): Promise<void> {
+  private call(fn: (mod: KakouneModule) => MaybePromise<unknown>, input?: "keys" | "paste" | "command"): Promise<void> {
     if (this.closed) return Promise.resolve();
-    const result = input ? this.engine.input(fn, input === "paste") : this.engine.run(fn);
+    const act = (mod: KakouneModule) => {
+      this.acted = true;
+      return fn(mod);
+    };
+    const result = !input ? this.engine.run(fn) : input === "command" ? this.engine.run(act) : this.engine.input(act, input === "paste");
     this.engine.scheduleTick();
     return Promise.resolve(result).then(() => {});
   }
 
   /** Send keys in Kakoune notation: "x", "<a-s>", "<c-r>", "<lt>", "<ret>"... */
   keys(...keys: string[]): Promise<void> {
-    return this.call((m) => withCStrings(m, [keys.join("")], (p) => m._kak_bridge_keys(this.id, p)), "keys");
+    return this.call((m) => withCStrings(m, [this.encode(keys.join(""))], (p) => m._kak_bridge_keys(this.id, p)), "keys");
   }
 
   /** Paste text the way a terminal would (bracketed paste). */
@@ -507,7 +542,7 @@ export class KakouneSession {
         void this.showError("buffer is read-only");
       };
       try {
-        const done: unknown = withCStrings(m, [text], (p) => m._kak_bridge_paste(this.id, p));
+        const done: unknown = withCStrings(m, [this.encode(text)], (p) => m._kak_bridge_paste(this.id, p));
         return done instanceof Promise ? done.catch(failed) : done;
       } catch (e) {
         failed(e);
@@ -521,7 +556,7 @@ export class KakouneSession {
 
   /** Apply an edit the host already made to its own document (end exclusive). */
   replace(fromLine: number, fromCol: number, toLine: number, toCol: number, text: string): Promise<void> {
-    return this.call((m) => withCStrings(m, [text], (p) => m._kak_bridge_replace(this.id, fromLine, fromCol, toLine, toCol, p)));
+    return this.call((m) => withCStrings(m, [this.encode(text)], (p) => m._kak_bridge_replace(this.id, fromLine, fromCol, toLine, toCol, p)));
   }
 
   /** Replace Kakoune's selections (inclusive ranges). */
@@ -539,7 +574,37 @@ export class KakouneSession {
 
   /** Execute Kakoune commands in this session's context. Resolves once they ran. */
   exec(command: string): Promise<void> {
-    return this.call((m) => withCStrings(m, [command], (p) => m._kak_bridge_exec(this.id, p)));
+    return this.run(command, "command");
+  }
+
+  /** @internal Like `exec`, for a command that is not the user's: see `input` of the events. */
+  configure(command: string): Promise<void> {
+    return this.run(command);
+  }
+
+  private run(command: string, input?: "command") {
+    return this.call((m) => withCStrings(m, [this.encode(command)], (p) => m._kak_bridge_exec(this.id, p)), input);
+  }
+
+  private encode(text: string) {
+    return this.engine.characters.encode(text);
+  }
+
+  /**
+   * The text of the buffer as Kakoune has it, without its final line break: to
+   * check that it is still the host's. It is that of the last event, unless
+   * more input came in since.
+   */
+  async text(): Promise<string> {
+    const { FS } = this.engine.module;
+    const file = `/tmp/kakoune-text-${this.id}`;
+    await this.call(() => {}); // what is waiting comes first
+    if (this.closed) throw new Error("The Kakoune session is closed");
+    await this.configure(`evaluate-commands -draft -no-hooks %{ execute-keys '%'; echo -quoting raw -to-file ${file} -- %val{selection} }`);
+    // Not as "utf8", which drops a byte order mark.
+    const text = new TextDecoder("utf-8", { ignoreBOM: true }).decode(FS.readFile(file));
+    FS.unlink(file);
+    return this.engine.characters.decode(text.slice(0, -1));
   }
 
   close() {

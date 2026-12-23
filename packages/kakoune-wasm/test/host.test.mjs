@@ -329,3 +329,63 @@ test("without the options, commands and undo are Kakoune's own", async () => {
   await host.keys(":q<ret>");
   assert.equal(host.exit, 0);
 });
+
+test("characters that Kakoune can't hold keep the text around them", async () => {
+  await load();
+  const text = "a\0b\nc\ud83dd\n\udc00\ufdd0\ufdefe";
+  const host = open(text);
+  await host.keys("ix<esc>");
+  assert.equal(host.text, `x${text}`);
+  // Yanked, pasted, typed and searched for.
+  await host.keys("%y<a-p>");
+  assert.equal(host.text, `x${text}\nx${text}`);
+  await host.session.paste("p\0q");
+  await host.keys("ggi\0<esc>%s\\0<ret>c0<esc>".replace("\\0", "\0"));
+  assert.ok(!host.text.includes("\0") && host.text.includes("a0b"), JSON.stringify(host.text));
+  // A host edit that makes and takes apart a pair.
+  const pair = open("\ud83d!\ude00", { name: "pair" });
+  await wait();
+  void pair.session.replace(0, 1, 0, 2, "");
+  assert.equal(await pair.session.text(), "😀");
+  await pair.keys("glir<esc>");
+  assert.equal(await pair.session.text(), pair.lines.join("").slice(0, -1).replace("!", ""));
+});
+
+test("no more than 31 kinds of such characters cost the others nothing", async () => {
+  await load();
+  const all = Array.from({ length: 40 }, (_, i) => String.fromCharCode(0xd800 + i) + "x").join("");
+  const host = open(`${all}\nend`);
+  await host.keys("geix<esc>");
+  assert.equal(host.text, `${all}\nendx`);
+});
+
+test("events tell whether the user's input led to them", async () => {
+  await load();
+  const inputs = [];
+  const session = engine.open({ text: "one\ntwo", onEvent: (e) => e.ui || inputs.push(e.input) });
+  const after = async (promise) => {
+    await promise;
+    await wait();
+    return inputs.splice(0);
+  };
+  await after();
+  assert.deepEqual(await after(session.keys("l")), [true]);
+  assert.deepEqual(await after(session.replace(0, 0, 0, 0, "new ")), [undefined]);
+  assert.deepEqual(await after(session.select([[1, 0, 1, 1]])), [undefined]);
+  assert.deepEqual(await after(session.paste("x")), [true]);
+  assert.deepEqual(await after(session.exec("execute-keys gg")), [true]);
+  assert.deepEqual(await after(session.select([[1, 0, 1, 0]])), [undefined]);
+});
+
+test("text() is the text of the buffer", async () => {
+  await load();
+  const host = open("\ufeffone\r\n\0two\n");
+  assert.equal(await host.session.text(), "\ufeffone\r\n\0two\n");
+  void host.session.keys("x"); // selects, and does not change it
+  void host.session.keys("d");
+  assert.equal(await host.session.text(), "\0two\n");
+  assert.equal(host.text, "\0two\n");
+  assert.equal(await open("", { name: "empty" }).session.text(), "");
+  host.session.close();
+  await assert.rejects(host.session.text(), /closed/);
+});

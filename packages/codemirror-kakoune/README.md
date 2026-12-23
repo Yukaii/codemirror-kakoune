@@ -161,8 +161,33 @@ new EditorView({
   ranges, with carets in insert mode. A forward range ends after the character that Kakoune's
   cursor is on; `kakouneSelectionsField` has the cursor itself. The editor's
   `data-kakoune-mode` attribute (`select` or `insert`) helps to style the cursors.
+- **`caretInNormalMode: true`**: Kakoune always selects at least one character, and commands of
+  your app (bold, paste) act on what is selected. With this, a selection of one character is an
+  empty one before it in `view.state.selection`; Kakoune itself, and what it draws, don't change.
+- **`syncIndent: true`**: Kakoune's `indentwidth` and `tabstop` follow CodeMirror's `indentUnit`
+  and `tabSize` in this editor, whatever a kakrc sets.
+
+In insert mode, a selection made with the mouse or by your app stays until Kakoune types or moves,
+and typing or pasting replaces it. To type for the user, dispatch a transaction, since
+`kakouneSession(view).keys()` goes to Kakoune as it is. The editor scrolls to the cursor for the
+user's own input only, not for an edit that someone else made.
+
+`await checkKakouneText(view)` compares Kakoune's text with the document's. They should never
+differ; if they do, it corrects Kakoune's and resolves to false, for you to log. It reads the whole
+text, so call it now and then, such as when the editor is idle.
 
 ### Key handlers of your own
+
+`onKey` gets each key press before Kakoune, in every mode and in prompts. Return true for a key
+that you handled:
+
+```ts
+kakouneWasm({
+  engine,
+  onKey: (event, view) =>
+    event.key === "Enter" && view.state.field(kakouneModeField) === "insert" && continueList(view),
+});
+```
 
 `kakouneWasm()` handles keys at `Prec.highest`, but extensions of equal precedence
 run in config order. If you add Kakoune after your own config (a compartment

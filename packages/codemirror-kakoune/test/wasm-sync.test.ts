@@ -46,6 +46,36 @@ describe("lineChangesToSpecs", () => {
     expect(lineChangesToSpecs(doc("😀"), [[0, 1, "🈀\n"]])).toEqual([{ from: 0, to: 2, insert: "🈀" }]);
   });
 
+  it("keeps the text in between when lines are joined, split or indented", () => {
+    const inserted = (text: string, change: KakouneLineChange) =>
+      lineChangesToSpecs(doc(text), [change]).map(({ from, to, insert }) => [doc(text).sliceString(from, to), insert]);
+    expect(inserted("one\n  two\n    three\nfour", [0, 4, "one two three four\n"])).toEqual([["\n ", ""], ["\n   ", ""], ["\n", " "]]);
+    expect(inserted("one two three", [0, 1, "one\ntwo\nthree\n"])).toEqual([[" ", "\n"], [" ", "\n"]]);
+    expect(inserted("first\nsecond", [0, 2, "\tfirst\n\tsecond\n"])).toEqual([["", "\t"], ["", "\t"]]);
+    // More than what is compared character by character.
+    const long = "0123456789".repeat(20);
+    expect(inserted(`first\n${long}\nlast line, which is still as it was before`, [0, 3, "First\nlast line, which is still as it was before!\n"])).toEqual([
+      ["f", "F"], [`${long}\n`, ""], ["", "!"],
+    ]);
+  });
+
+  it("never splits a surrogate pair", () => {
+    const pairs = ["😀", "😁", "🈀", "a", "b", "\n"];
+    let seed = 3;
+    const rand = (n: number) => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) % n;
+    const some = () => Array.from({ length: 1 + rand(14) }, () => pairs[rand(pairs.length)]).join("");
+    for (let i = 0; i < 1000; i++) {
+      const text = some();
+      const next = some();
+      const change: KakouneLineChange = [0, text.split("\n").length, `${next}\n`];
+      expect(apply(text, [change])).toBe(next);
+      for (const { from, to, insert } of lineChangesToSpecs(doc(text), [change])) {
+        for (const pos of [from, to]) expect(/^[\ud800-\udbff][\udc00-\udfff]$/.test(text.slice(pos - 1, pos + 1))).toBe(false);
+        expect(insert).not.toMatch(/^[\udc00-\udfff]|[\ud800-\udbff]$/);
+      }
+    }
+  });
+
   it("puts typed and deleted text at the cursor when it could be in several places", () => {
     const at = (line: number, col: number) => ({ main: 0, ranges: [[line, col, line, col]] as [number, number, number, number][] });
     // "a w|wo", "aa|a" and a backspace in "aa|a"
