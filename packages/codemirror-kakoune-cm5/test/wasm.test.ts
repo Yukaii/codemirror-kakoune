@@ -329,6 +329,7 @@ describe("kakouneWasm (CodeMirror 5)", () => {
     const mock = createMockEngine();
     const cm = createEditor("hello");
     const handle = kakouneWasm(cm, { engine: mock as unknown as KakouneEngine });
+    cm.setCursor({ line: 0, ch: 2 });
 
     mock.sessions[0].emit({ exit: 0 });
     expect(handle.session).toBeNull();
@@ -336,7 +337,19 @@ describe("kakouneWasm (CodeMirror 5)", () => {
     await Promise.resolve();
     expect(mock.sessions).toHaveLength(2);
     expect(handle.session).toBe(mock.sessions[1]);
+    expect(mock.sessions[1].select).toHaveBeenCalledWith([[0, 2, 0, 2]], 0);
 
+    handle.destroy();
+  });
+
+  it("pastes line breaks the way CodeMirror does", () => {
+    const mock = createMockEngine();
+    const cm = createEditor("abc");
+    const handle = kakouneWasm(cm, { engine: mock as unknown as KakouneEngine });
+    const paste = new Event("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(paste, "clipboardData", { value: { getData: () => "one\r\ntwo\rthree" } });
+    cm.getInputField().dispatchEvent(paste);
+    expect(mock.sessions[0].paste).toHaveBeenCalledWith("one\ntwo\nthree");
     handle.destroy();
   });
 

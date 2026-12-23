@@ -79,7 +79,8 @@ new EditorView({
   filter changes or drops an edit of Kakoune's, Kakoune's buffer is corrected.
 - In a `readOnly` editor, motions and selections work and edits report "buffer is read-only".
 - An input method composes in insert mode and in prompts. In normal mode its text is ignored.
-  While a prompt is open, the focus is in a hidden text field inside the editor.
+  While a prompt is open, the focus is in a hidden text field inside the editor. To your app the
+  editor stays focused (`view.hasFocus`, `focusChanged`, `blur`), and your key bindings work.
 - `kakouneSession(view)?.exec("set-option global indentwidth 2")` runs Kakoune commands;
   `KakouneEngine.load({ config, kakrc, userKakrc })` configures the server. To let users
   bring their own kakrc, see `checkKakrc` and `openKakrcDialog` in
@@ -117,6 +118,7 @@ give the current values at any time.
 ```ts
 import { history, redo, undo } from "@codemirror/commands";
 import { drawSelection } from "@codemirror/view";
+import { joinKakouneInsertion, kakouneWasm } from "codemirror-kakoune/wasm";
 
 new EditorView({
   extensions: [
@@ -130,7 +132,7 @@ new EditorView({
       // No selections or cursors from Kakoune's side: CodeMirror's are visible.
       drawSelection: false,
     }),
-    history(),
+    history({ joinToEvent: joinKakouneInsertion }),
     drawSelection(),
   ],
 });
@@ -141,10 +143,20 @@ new EditorView({
   collaborative editor. `u`, `U`, `<c-k>` and `<c-j>` are mapped inside Kakoune, so `fu`, `"u`,
   prompts and insert mode are unaffected; `: kakoune-host undo<ret>` does the same in a kakrc
   mapping. A `u` inside a kakrc mapping or `execute-keys` is still Kakoune's,
-  and one in a macro runs when the macro is done. With
-  CodeMirror's `history()`, each normal mode command is one step.
-- **`onCommand`** gets `{ name, force, args }`; `:wq` is a `write` and then a `quit`. Without it
-  these commands show an error. Kakoune never leaves the editor's buffer (`ga` and `gf` too).
+  and one in a macro runs when the macro is done. A kakrc's own mappings of the four keys have
+  no effect.
+
+  With CodeMirror's `history()`, each normal mode command and each insertion is one step, however
+  long it takes. An insertion with cursor movements in it (`iab<right>cd<esc>`) is only one with
+  `history({ joinToEvent: joinKakouneInsertion })`, since CodeMirror otherwise starts a new step
+  for a change that doesn't touch the last one. If you have a `joinToEvent` already, return
+  `joinKakouneInsertion(tr, isAdjacent) || yours(tr, isAdjacent)`.
+- **`onCommand`** gets `{ name, force, args }`; `:wq` is a `write` and then a `quit`, unless the
+  write was refused. It may return a Promise, which `:wq` waits for: resolve it to false, or let it
+  reject, if the save failed. Without `onCommand` these commands show an error. It also gets the
+  aliases in a user's kakrc, but for those to a name with a `!`
+  ([details](../kakoune-wasm/README.md#embedding)). Kakoune never leaves the editor's buffer
+  (`ga` and `gf` too).
 - **`drawSelection: false`**: `view.state.selection` holds Kakoune's selections as CodeMirror
   ranges, with carets in insert mode. A forward range ends after the character that Kakoune's
   cursor is on; `kakouneSelectionsField` has the cursor itself. The editor's

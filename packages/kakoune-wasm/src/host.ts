@@ -2,9 +2,15 @@
 // writes to a device file of the in-memory filesystem. Everything here is
 // Kakoune script and JavaScript, so it needs nothing from the C++ side.
 //
-// Mappings and aliases of a session are in its buffer's scope. A normal mode
-// mapping is the right place for undo: Kakoune does not apply it to the
-// character of `f` or `"`, in prompts or in insert mode.
+// Mappings of a session are in its buffer's scope. A normal mode mapping is the
+// right place for undo: Kakoune does not apply it to the character of `f` or
+// `"`, in prompts or in insert mode.
+//
+// Commands are replaced themselves (`COMMANDS_SCRIPT`), so that it does not
+// matter how they are reached: a user's own alias, a script, another buffer.
+// Only names with a `!` can't be redefined; those are aliased in the buffer. An
+// alias of the user to one of them still gets the original, so the engine also
+// notices when a session's client quits or its buffer is deleted.
 
 import type { EmscriptenFS } from "./module.js";
 
@@ -45,27 +51,41 @@ const hidden = (name: string) => `kakoune-host-${name.replace("!", "-force")}`;
 
 /** Defines the host commands; run once, before the user's configuration. */
 export const HOST_SCRIPT = [
-  `define-command -hidden -params 1.. kakoune-host %{ echo -to-file ${DEVICE} -quoting kakoune -- %val{client} %arg{@} }`,
-  // A hook can't change the buffer itself, so the session does (`homeCommand`).
-  "hook -always global WinDisplay .* %{ kakoune-host display }",
-  // An alias always stands for the built-in command: this one works in buffers
-  // where `buffer` is an alias too.
-  "alias global kakoune-host-show-buffer buffer",
+  // The id of the session a buffer belongs to. There is no client in
+  // `evaluate-commands -buffer`, or when a buffer is deleted.
+  "declare-option -hidden str kakoune_host_session",
+  `define-command -hidden -params 1.. kakoune-host %{ echo -to-file ${DEVICE} -quoting kakoune -- %val{client} %opt{kakoune_host_session} %arg{@} }`,
+  // A hook can't change the buffer itself, so the session does (`showBuffer`).
+  "hook -always global WinDisplay .* %{ kakoune-host display %val{hook_param} }",
+  "hook -always global ClientRenamed (.*):(.*) %{ kakoune-host renamed %val{hook_param_capture_1} %val{hook_param_capture_2} }",
+  // Shows a buffer that exists, like `buffer`, but can't be redefined. (An alias
+  // is only followed once, so those of `sessionScript` don't apply to it.)
+  "alias global kakoune-host-show-buffer edit!",
+  "alias global kakoune-host-quit quit!",
   ...Object.keys(COMMANDS).map((name) => `define-command -hidden -params 0.. ${hidden(name)} %{ kakoune-host command ${name} %arg{@} }`),
 ].join("\n");
 
-/** Shows a session's own buffer in its client. */
-export const homeCommand = (client: string) => `kakoune-host-home-${client}`;
+/**
+ * Hands the commands to the host in the whole engine; run once, for the first
+ * session with `onCommand`. Kakoune can't restore them.
+ */
+export const COMMANDS_SCRIPT = [
+  ...Object.keys(COMMANDS)
+    .filter((name) => /^[a-z-]{4,}$/.test(name)) // neither the short names, which are aliases, nor those with a `!`
+    .map((name) => `define-command -override -params 0.. ${name} -docstring '${name}: handled by the editor' %{ kakoune-host command ${name} %arg{@} }`),
+  `alias global kill! ${hidden("kill!")}`,
+].join("\n");
+
+/** Shows a buffer in a client. */
+export const showBuffer = (name: string) => `kakoune-host-show-buffer -- ${quoteKakoune(name)}`;
 
 /** What a new session runs in its client. */
 export function sessionScript(options: { commands: boolean; undo: boolean }): string {
   return [
-    ...(options.commands
-      ? [
-          `define-command -hidden -override "${homeCommand("%val{client}")}" "kakoune-host-show-buffer %%§%val{bufname}§"`,
-          ...Object.keys(COMMANDS).map((name) => `alias buffer ${name} ${hidden(name)}`),
-        ]
-      : []),
+    "set-option buffer kakoune_host_session %val{client_pid}", // its id, see kak_bridge_open()
+    "hook -always buffer BufClose .* %{ kakoune-host closed }",
+    "kakoune-host opened %val{bufname}",
+    ...(options.commands ? Object.keys(COMMANDS).map((name) => `alias buffer ${name} ${hidden(name)}`) : []),
     ...(options.undo
       ? [["u", "undo"], ["U", "redo"], ["<c-k>", "undo"], ["<c-j>", "redo"]].map(
           ([key, name]) => `map buffer normal ${key} ': kakoune-host ${name} %val{count}<ret>' -docstring '${name}'`)
@@ -74,8 +94,10 @@ export function sessionScript(options: { commands: boolean; undo: boolean }): st
 }
 
 export interface HostMessage {
-  /** The Kakoune client that sent it. */
+  /** The name of the Kakoune client that sent it; empty if none did. */
   client: string;
+  /** The id of the session whose buffer it was sent from; NaN if none. */
+  session: number;
   kind: string;
   args: string[];
 }
@@ -101,8 +123,8 @@ export function openHostDevice(fs: EmscriptenFS, listener: (message: HostMessage
     },
     close() {
       const words = Array.from(text.matchAll(/'((?:[^']|'')*)'/g), (m) => m[1].replace(/''/g, "'"));
-      const [client, kind, ...args] = words;
-      if (kind) listener({ client, kind, args });
+      const [client, session, kind, ...args] = words;
+      if (kind) listener({ client, session: parseInt(session, 10), kind, args });
     },
   });
   fs.mkdev(DEVICE, 0o666, device);

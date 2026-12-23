@@ -8,7 +8,7 @@
 // Kakoune selections are inclusive (both anchor and cursor characters are
 // selected); CodeMirror ranges are half-open, so the end gets one more char.
 
-import { EditorSelection, type Text } from "@codemirror/state";
+import { ChangeSet, EditorSelection, type Text } from "@codemirror/state";
 import type { KakouneLineChange, KakouneRange, KakouneSelections } from "kakoune-wasm";
 
 function isHighSurrogate(code: number) {
@@ -130,6 +130,16 @@ export function lineChangesToSpecs(
   });
 }
 
+/** The changes that turn each "\r\n" and "\r" that `changes` inserted into a line break; null if there is none. */
+export function convertLineBreaks(changes: ChangeSet): ChangeSet | null {
+  const breaks: TextChange[] = [];
+  changes.iterChanges((_fromA, _toA, fromB, _toB, inserted) => {
+    for (const { index, 0: text } of inserted.toString().matchAll(/\r\n?/g))
+      breaks.push({ from: fromB + index, to: fromB + index + text.length, insert: "\n" });
+  });
+  return breaks.length ? ChangeSet.of(breaks, changes.newLength) : null;
+}
+
 /** The one change that turns `a` into `b`. */
 export function diffTexts(a: Text, b: Text): TextChange {
   return trimChange(0, a.toString(), b.toString());
@@ -145,20 +155,22 @@ export interface ConvertedSelections {
 }
 
 /**
- * Kakoune selections -> CodeMirror selection, for a doc already in sync.
+ * Kakoune selections -> CodeMirror selection, for a doc already in sync but
+ * for `then`, changes that Kakoune does not have yet.
  *
  * In insert mode CodeMirror gets a caret where Kakoune inserts, before the
  * cursor character: text from an input method replaces CodeMirror's selection.
  */
-export function kakouneToSelection(doc: Text, sels: KakouneSelections, insert = false): ConvertedSelections {
+export function kakouneToSelection(doc: Text, sels: KakouneSelections, insert = false, then: ChangeSet | null = null): ConvertedSelections {
   const cursors: number[] = [];
+  const map = (pos: number) => (then ? then.mapPos(pos) : pos);
   const ranges = sels.ranges.map(([al, ac, cl, cc]) => {
     const anchor = toOffset(doc, al, ac);
     const cursor = toOffset(doc, cl, cc);
-    cursors.push(cursor);
+    cursors.push(map(cursor));
     return cursor >= anchor
-      ? EditorSelection.range(anchor, charAfter(doc, cursor))
-      : EditorSelection.range(charAfter(doc, anchor), cursor);
+      ? EditorSelection.range(map(anchor), map(charAfter(doc, cursor)))
+      : EditorSelection.range(map(charAfter(doc, anchor)), map(cursor));
   });
   const mainIndex = Math.min(sels.main, ranges.length - 1);
   return {

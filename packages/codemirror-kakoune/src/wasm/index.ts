@@ -22,6 +22,7 @@ import {
   Prec,
   StateEffect,
   StateField,
+  Transaction,
   type Extension,
   type Range,
   type StateEffectType,
@@ -32,6 +33,7 @@ import {
   Decoration,
   drawSelection,
   EditorView,
+  runScopeHandlers,
   showPanel,
   ViewPlugin,
   WidgetType,
@@ -50,6 +52,7 @@ import {
 import { PromptInput } from "./prompt-input.js";
 import {
   charAfter,
+  convertLineBreaks,
   diffTexts,
   kakouneToSelection,
   lineChangesToSpecs,
@@ -103,15 +106,22 @@ export interface KakouneWasmOptions {
    * which also holds the edits made outside Kakoune: `u` would undo those of
    * other people.
    *
-   * With CodeMirror's history, each normal mode command is its own undo step.
+   * With CodeMirror's history, each normal mode command and each insertion is
+   * an undo step. For an insertion with cursor movements in it that takes
+   * {@link joinKakouneInsertion}:
+   * `history({ joinToEvent: joinKakouneInsertion })`.
+   *
+   * The keys `u`, `U`, `<c-k>` and `<c-j>` then always undo and redo, also when
+   * a kakrc maps them to something else.
    */
   history?: KakouneHistory;
   /**
    * Handles `:w`, `:q`, `:e`, `:b` and the like, which never do anything by
    * themselves: the editor always shows the same document. Return false for a
    * command you do not support, to show an error; so do all without `onCommand`.
+   * It may return a Promise: `:wq` only calls it with "quit" once "write" is done.
    */
-  onCommand?: (command: KakouneHostCommand, view: EditorView) => boolean | void;
+  onCommand?: (command: KakouneHostCommand, view: EditorView) => boolean | void | Promise<boolean | void>;
   /**
    * Draw Kakoune's selections and cursors. Set it to false to draw them
    * yourself, from CodeMirror's selection (`drawSelection()`, which has a caret
@@ -128,6 +138,16 @@ export interface KakouneWasmOptions {
 
 /** Marks transactions that mirror Kakoune's state, so they are not sent back. */
 export const kakouneSync = Annotation.define<boolean>();
+
+/**
+ * For CodeMirror's `history({ joinToEvent: joinKakouneInsertion })`: makes an
+ * insertion one undo step even if the cursor was moved in between. CodeMirror
+ * otherwise starts a new step when a change does not touch the one before it.
+ * Edits that are not Kakoune's are joined as by default.
+ */
+export function joinKakouneInsertion(tr: Transaction, isAdjacent: boolean): boolean {
+  return isAdjacent || tr.annotation(kakouneSync) === true;
+}
 
 const optionsFacet = Facet.define<KakouneWasmOptions, KakouneWasmOptions>({
   combine: (values) => values[values.length - 1],
@@ -203,7 +223,17 @@ const refuseComposition = EditorState.transactionFilter.of((tr) => {
 const drawnField = StateField.define<DrawnSelections>({
   create: () => ({ ranges: [], cursors: [0], main: 0 }),
   update(value, tr) {
-    for (const e of tr.effects) if (e.is(setDrawn)) return e.value;
+    for (const e of tr.effects) {
+      if (!e.is(setDrawn)) continue;
+      // They are for the text as Kakoune has it. If a filter dropped a part of
+      // it, Kakoune sends others soon, but until then these must be valid too.
+      const clamp = (pos: number) => Math.min(pos, tr.newDoc.length);
+      return {
+        ranges: e.value.ranges.map(([from, to]) => [clamp(from), clamp(to)]),
+        cursors: e.value.cursors.map(clamp),
+        main: e.value.main,
+      };
+    }
     if (!tr.docChanged) return value;
     return {
       ranges: value.ranges.map(([from, to]) => [tr.changes.mapPos(from, 1), tr.changes.mapPos(to, -1)]),
@@ -259,8 +289,11 @@ const kakounePlugin = ViewPlugin.fromClass(
     private readOnly = false;
     /** A mirrored transaction is being dispatched. */
     private mirroring = false;
-    /** There is a mirrored change since insert mode was entered. */
-    private inserted = false;
+    /** The document's selection was changed by someone else during that. */
+    private moved = false;
+    /** The time of the first mirrored change since insert mode was entered. */
+    private inserted: number | null = null;
+    private destroyed = false;
     private readonly promptInput: PromptInput;
     private size = { rows: 0, cols: 0 };
     private readonly unsubscribe: () => void;
@@ -275,7 +308,8 @@ const kakounePlugin = ViewPlugin.fromClass(
       if (engine.shellBusy) report(true);
       this.buffer = view.state.doc;
       this.promptInput = new PromptInput(view, {
-        keydown: (event) => void handleKeydown(event, view),
+        keydown: (event) => handleKeydown(event, view),
+        shortcut: (event) => runScopeHandlers(view, event, "editor"),
         beforeinput: (event) => void handleBeforeInput(event, view),
         paste: (event) => void handlePaste(event, view),
         text: (text) => void this.session?.keys(...[...text].map(charKey)),
@@ -346,9 +380,14 @@ const kakounePlugin = ViewPlugin.fromClass(
         return;
       }
       if (e.exit !== undefined) {
-        // `:q` ends the Kakoune client, not the editor: start a fresh one.
+        // Kakoune's client quit, or its buffer was deleted: go on with a fresh
+        // one, from the document. (It was destroyed if that is the host's `:q`.)
         this.session = null;
-        queueMicrotask(() => this.open());
+        queueMicrotask(() => {
+          if (this.destroyed) return;
+          this.open();
+          this.select(view.state);
+        });
         return;
       }
 
@@ -357,21 +396,32 @@ const kakounePlugin = ViewPlugin.fromClass(
       const spec: TransactionSpec = { annotations, effects };
       const { state } = view;
       const insert = (e.mode ?? state.field(kakouneModeField)) === "insert";
+      let text = this.buffer;
+      let lineBreaks: ChangeSet | null = null;
       if (e.changes) {
-        const changes = ChangeSet.of(lineChangesToSpecs(this.buffer, e.changes, e.selections), this.buffer.length);
-        spec.changes = changes;
-        this.buffer = changes.apply(this.buffer);
-        if (options.history) {
-          // One undo step per command. An insertion is one from its first change
-          // to the one that comes with the end of insert mode, if any.
-          const step = this.inserted ? (insert ? null : "after") : insert ? "before" : "full";
-          if (step) annotations.push(isolateHistory.of(step));
-        }
+        // "\n": to Kakoune, a "\r" is a character like any other.
+        const changes = ChangeSet.of(lineChangesToSpecs(text, e.changes, e.selections), text.length, "\n");
+        this.buffer = text = changes.apply(text);
+        // In the document it is a line break, unless the host says otherwise.
+        if (state.facet(EditorState.lineSeparator) !== "\n") lineBreaks = convertLineBreaks(changes);
+        if (lineBreaks) text = lineBreaks.apply(text);
+        spec.changes = lineBreaks ? changes.compose(lineBreaks) : changes;
       }
-      this.inserted = insert && (this.inserted || !!e.changes);
+      if (options.history) {
+        // One undo step per command. An insertion is one from its first change
+        // to the end of insert mode.
+        const { inserted } = this;
+        if (inserted !== null && !insert) annotations.push(isolateHistory.of("after"));
+        else if (e.changes && inserted === null) annotations.push(isolateHistory.of(insert ? "before" : "full"));
+        // A pause must not split it, nor the record of a cursor movement.
+        if (inserted !== null && e.changes) annotations.push(Transaction.time.of(inserted));
+        if (inserted !== null && insert && !e.changes) annotations.push(Transaction.addToHistory.of(false));
+        this.inserted = insert ? inserted ?? (e.changes ? Date.now() : null) : null;
+        if (inserted === null && this.inserted !== null) annotations.push(Transaction.time.of(this.inserted));
+      }
       if (e.selections || e.mode) {
         const selections = e.selections ?? state.field(kakouneSelectionsField);
-        const { selection, ranges, cursors, mainIndex } = kakouneToSelection(this.buffer, selections, insert);
+        const { selection, ranges, cursors, mainIndex } = kakouneToSelection(this.buffer, selections, insert, lineBreaks);
         // Kakoune confirms text selected with the mouse in insert mode: keep it.
         const confirmed = insert && !e.mode && !e.changes &&
           String(selectionToKakoune(state.doc, state.selection)) === String(selections.ranges);
@@ -381,6 +431,7 @@ const kakounePlugin = ViewPlugin.fromClass(
       }
       if (e.mode) effects.push(setMode.of(e.mode));
       this.mirroring = true;
+      this.moved = false;
       try {
         view.dispatch(spec);
         // A filter dropped the whole transaction, but Kakoune is in that mode.
@@ -389,8 +440,9 @@ const kakounePlugin = ViewPlugin.fromClass(
       } finally {
         this.mirroring = false;
       }
-      if (this.correctBuffer(view.state)) this.select(view.state);
-      if (e.mode) this.promptInput.setActive(e.mode === "prompt");
+      this.updateReadOnly(view.state);
+      if (this.correctBuffer(view.state) || this.moved) this.select(view.state);
+      if (e.mode) this.promptInput.setMode(e.mode);
       // After dispatch, so callbacks see the updated state.
       if (e.selections) options.onSelectionChange?.(e.selections, view);
       if (e.mode) options.onModeChange?.(e.mode, view);
@@ -398,8 +450,12 @@ const kakounePlugin = ViewPlugin.fromClass(
 
     update(update: ViewUpdate) {
       if (update.geometryChanged) this.measure();
-      // What became of a mirrored change is checked once its dispatch is done.
-      if (!this.session || this.mirroring) return;
+      if (this.mirroring) {
+        // What became of a mirrored change is checked once its dispatch is done.
+        this.moved ||= update.transactions.some((tr) => tr.selection && !tr.annotation(kakouneSync));
+        return;
+      }
+      if (!this.session) return;
 
       this.updateReadOnly(update.state);
       let selectionChanged = false;
@@ -431,6 +487,7 @@ const kakounePlugin = ViewPlugin.fromClass(
     }
 
     destroy() {
+      this.destroyed = true;
       this.unsubscribe();
       this.promptInput.destroy();
       this.session?.close();
@@ -499,7 +556,8 @@ function handlePaste(event: ClipboardEvent, view: EditorView): boolean {
   const text = event.clipboardData?.getData("text/plain");
   if (!session || !text) return false;
   event.preventDefault();
-  void session.paste(text);
+  // As CodeMirror does; Kakoune would keep each "\r".
+  void session.paste(view.state.facet(EditorState.lineSeparator) === "\n" ? text : text.replace(/\r\n?/g, "\n"));
   return true;
 }
 

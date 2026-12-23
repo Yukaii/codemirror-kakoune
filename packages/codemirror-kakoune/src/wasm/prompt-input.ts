@@ -3,11 +3,17 @@
 // The prompt lives in Kakoune, so without a field of its own an input method
 // would compose into the document. Plain keys take the same way to Kakoune as
 // in the editor; only text that was composed is read from the field.
+//
+// To the rest of the page, the editor keeps the focus meanwhile: an app that
+// saves or closes an editor when it loses the focus must not do so for a prompt.
 
-import type { EditorView } from "@codemirror/view";
+import { EditorView } from "@codemirror/view";
 
 export interface PromptInputHandlers {
-  keydown(event: KeyboardEvent): void;
+  /** Returns whether Kakoune takes the key. */
+  keydown(event: KeyboardEvent): boolean;
+  /** Runs the editor's own key bindings, for a key that Kakoune leaves. */
+  shortcut(event: KeyboardEvent): boolean;
   beforeinput(event: InputEvent): void;
   paste(event: ClipboardEvent): void;
   /** Composed text, once it is final. */
@@ -18,6 +24,7 @@ export interface PromptInputHandlers {
 
 export class PromptInput {
   private readonly field: HTMLTextAreaElement;
+  private readonly focusEvents = ["focus", "blur", "focusin", "focusout"] as const;
 
   constructor(private readonly view: EditorView, private readonly on: PromptInputHandlers) {
     const field = (this.field = view.dom.ownerDocument.createElement("textarea"));
@@ -27,7 +34,10 @@ export class PromptInput {
     field.spellcheck = false;
     for (const name of ["autocorrect", "autocapitalize", "autocomplete"]) field.setAttribute(name, "off");
     field.setAttribute("aria-label", "Kakoune prompt");
-    field.addEventListener("keydown", on.keydown);
+    field.setAttribute("aria-hidden", "true");
+    field.addEventListener("keydown", (event) => {
+      if (!on.keydown(event) && !event.isComposing && event.keyCode !== 229 && on.shortcut(event)) event.preventDefault();
+    });
     field.addEventListener("beforeinput", on.beforeinput as (event: Event) => void);
     field.addEventListener("paste", on.paste);
     field.addEventListener("compositionstart", () => this.place());
@@ -37,15 +47,46 @@ export class PromptInput {
       if (event.data) on.text(event.data);
     });
     view.dom.append(field);
+
+    for (const type of this.focusEvents) view.dom.addEventListener(type, this.hideFocusChange, true);
+    // Its own events are only left when the focus comes from or goes to
+    // something else than the editor's text, or the page gets or loses it.
+    for (const type of ["focus", "blur"])
+      field.addEventListener(type, (event) =>
+        void view.contentDOM.dispatchEvent(new FocusEvent(type, { relatedTarget: (event as FocusEvent).relatedTarget })));
+    // CodeMirror derives `focusChanged` and the `cm-focused` class from this.
+    const hasFocus = Object.getOwnPropertyDescriptor(EditorView.prototype, "hasFocus")!.get!;
+    Object.defineProperty(view, "hasFocus", {
+      configurable: true,
+      get: () => hasFocus.call(view) || (this.hasFocus && field.ownerDocument.hasFocus()),
+    });
   }
 
+  private get hasFocus() {
+    return this.view.root.activeElement === this.field;
+  }
+
+  /** Hides that the focus moves between the editor's text and the field. */
+  private readonly hideFocusChange = (event: FocusEvent) => {
+    const own: unknown[] = [this.field, this.view.contentDOM];
+    if (own.includes(event.target) && own.includes(event.relatedTarget)) event.stopImmediatePropagation();
+  };
+
   /** Follows Kakoune's mode; takes the focus from the editor only, and gives it back. */
-  setActive(active: boolean) {
-    if (active) {
+  setMode(mode: string) {
+    // `<c-r>` in a prompt waits for a key ("next-key[...]"), and then the prompt goes on.
+    if (mode.startsWith("next-key")) return;
+    if (mode === "prompt") {
+      this.field.removeAttribute("aria-hidden");
       if (this.view.hasFocus) this.field.focus({ preventScroll: true });
-    } else if (this.view.root.activeElement === this.field) {
-      this.view.focus();
+    } else {
+      this.leave();
+      this.field.setAttribute("aria-hidden", "true");
     }
+  }
+
+  private leave() {
+    if (this.hasFocus) this.view.contentDOM.focus({ preventScroll: true });
   }
 
   /** Show the text being composed after the prompt's text. */
@@ -59,6 +100,9 @@ export class PromptInput {
   }
 
   destroy() {
+    this.leave();
+    for (const type of this.focusEvents) this.view.dom.removeEventListener(type, this.hideFocusChange, true);
+    delete (this.view as { hasFocus?: boolean }).hasFocus;
     this.field.remove();
   }
 }

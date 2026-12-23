@@ -69,8 +69,9 @@ export interface KakouneWasmCm5Options {
    * Handles `:w`, `:q`, `:e`, `:b` and the like, which never do anything by
    * themselves: the editor always shows the same document. Return false for a
    * command you do not support, to show an error; so do all without `onCommand`.
+   * It may return a Promise: `:wq` only calls it with "quit" once "write" is done.
    */
-  onCommand?: (command: KakouneHostCommand, cm: CodeMirror.Editor) => boolean | void;
+  onCommand?: (command: KakouneHostCommand, cm: CodeMirror.Editor) => boolean | void | Promise<boolean | void>;
   /** Receives every UI message (draw_status, menu_show, info_show...). */
   onUIMessage?: (message: KakouneUIMessage, cm: CodeMirror.Editor) => void;
   /** Called when Kakoune's input mode changes ("normal", "insert", "prompt"...). */
@@ -340,10 +341,14 @@ export function kakouneWasm(cm: CodeMirror.Editor, options: KakouneWasmCm5Option
       return;
     }
     if (e.exit !== undefined) {
-      // `:q` ends the Kakoune client, not the editor: start a fresh one.
+      // Kakoune's client quit, or its buffer was deleted: go on with a fresh
+      // one, from the document.
       session = null;
       queueMicrotask(() => {
-        if (!destroyed) open();
+        if (destroyed) return;
+        open();
+        lastMirroredSig = null;
+        onCursorActivity();
       });
       return;
     }
@@ -428,7 +433,8 @@ export function kakouneWasm(cm: CodeMirror.Editor, options: KakouneWasmCm5Option
     const text = event.clipboardData?.getData("text/plain");
     if (!s || !text) return;
     event.preventDefault();
-    void s.paste(text);
+    // As CodeMirror does; Kakoune would keep each "\r".
+    void s.paste(text.replace(/\r\n?/g, "\n"));
   };
 
   const onBeforeChange = (_instance: CodeMirror.Editor, change: CodeMirror.EditorChangeCancellable) => {

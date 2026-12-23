@@ -40,11 +40,28 @@ Two more callbacks let the host own what Kakoune can't do for it:
 
 - `onUndo(kind)`: normal mode `u`, `U`, `<c-k>` and `<c-j>` call it with `"undo"` or `"redo"`
   instead of using Kakoune's undo tree, where edits made with `session.replace` are too.
+  A kakrc's own mappings of these keys have no effect.
 - `onCommand({ name, force, args })`: gets `:w`, `:q`, `:e`, `:b`, `:db` and the like, which then do
-  nothing in Kakoune, and keeps the session on its buffer. Without it, `:q` ends the session
-  (`e.exit`), `:e` leaves it on a buffer the host doesn't see, and `:db` crashes the engine.
+  nothing in Kakoune, and keeps the session on its buffer. It may return a Promise, e.g. of a save.
+  Without it, `:q` ends the session and `:e` leaves it on a buffer the host doesn't see.
 
-For both, returning false shows an error in the status line.
+For both, returning false shows an error in the status line. After a refused command, the rest
+of the command line is not run: `:w; q` doesn't quit without having saved.
+
+`onCommand` also gets commands reached through an alias (`alias global W write`, in a kakrc or
+typed), a script or another buffer. The commands are replaced in the whole engine for this, once
+the first session with `onCommand` is opened; sessions without it then show an error for them.
+The exception are names with a `!`, which Kakoune doesn't let anyone replace. Typed as they are
+(`:q!`), they work the same, but not through an alias of your own: point it to the plain name.
+`alias global Q quit!` or `alias global bd delete-buffer!` end the session and then tell
+`onCommand`, `alias global W write!` shows Kakoune's own error or writes to the in-memory
+filesystem, and an alias to `kill!` stops the engine.
+
+A session ends (`e.exit`) when its client quits or its buffer is deleted, from wherever that
+happens. `kakouneWasm()` of the CodeMirror packages then opens a new one from the document.
+
+Known limits: a NUL character ends the text Kakoune gets, and half of a surrogate pair becomes
+U+FFFD.
 
 ## Your kakrc
 
@@ -128,7 +145,7 @@ Kakoune is unchanged. Consequences:
 | `wasm/kakrc` | Replaces the stock kakrc, which needs `%sh{}` to find colorschemes and autoload scripts. |
 | `scripts/prerender-sh.py` | Runs the colorschemes' `%sh{}` palette templates at build time so they load without a shell. |
 | `src/engine.ts` | `KakouneEngine` / `KakouneSession`: the embedding API over the bridge exports. |
-| `src/host.ts` | `onUndo` and `onCommand`: buffer-scoped mappings and aliases that write to a device file of the in-memory filesystem. |
+| `src/host.ts` | `onUndo` and `onCommand`: mappings and commands that write to a device file of the in-memory filesystem. |
 | `src/module.ts` | Loads the Emscripten module (`loadKakouneModule`) for custom hosts. |
 | `src/kakrc.ts`, `src/kakrc-dialog.ts` | `checkKakrc` (a splitter mirroring Kakoune's command parser, then per-command checks) and the import dialog. |
 | `src/keys.ts`, `src/faces.ts` | DOM key events to Kakoune key names (`<a-s>`, `<lt>`, ...); Kakoune faces to CSS. |
