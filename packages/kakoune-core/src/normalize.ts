@@ -32,6 +32,12 @@ const modifierOnlyKeys = new Set([
   "Shift", "Control", "Alt", "Meta", "OS", "CapsLock", "NumLock", "ScrollLock"
 ]);
 
+/** `<a-U>` is not `<a-u>`, but there is no such difference with Ctrl or Cmd. */
+function modifiedKey(event: KeyboardEvent, key: string): string {
+  if (key.length !== 1) return key;
+  return event.altKey && event.shiftKey && !event.ctrlKey && !event.metaKey ? key : key.toLowerCase();
+}
+
 export function normalizeKeyStroke(event: KeyboardEvent): string | null {
   if (event.isComposing) return null;
 
@@ -44,8 +50,7 @@ export function normalizeKeyStroke(event: KeyboardEvent): string | null {
       ].filter(Boolean) as string[];
       const mapped = getBaseKeyFromCode(event.code, event.shiftKey);
       if (mapped !== null) {
-        const base = mapped.length === 1 ? mapped.toLowerCase() : mapped;
-        return `<${modifiers.join("-")}-${base}>`;
+        return `<${modifiers.join("-")}-${modifiedKey(event, mapped)}>`;
       }
     }
     return null;
@@ -64,7 +69,7 @@ export function normalizeKeyStroke(event: KeyboardEvent): string | null {
     ].filter(Boolean) as string[];
     const mapped = getBaseKeyFromCode(event.code, event.shiftKey);
     if (mapped !== null) key = mapped;
-    const base = key.length === 1 ? key.toLowerCase() : key;
+    const base = modifiedKey(event, key);
     if (modifierOnlyKeys.has(base)) return null;
     return `<${modifiers.join("-")}-${base}>`;
   }

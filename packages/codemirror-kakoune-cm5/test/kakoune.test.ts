@@ -462,6 +462,15 @@ describe("CM5 advertised key audit", () => {
     expect(editor.getValue()).toBe(expected);
   });
 
+  it.each([
+    ["one\n\ntwo\n", "jbd", "\n\ntwo\n"], ["one\n  two\n", "jbd", "\n  two\n"],
+    ["one two\n", "JKd", "ne two\n"], ["one\ntwo\nthree\n", "jxKJd", "one\nthree\n"]
+  ])("%j, %s: b, J and K select what they do in Kakoune", (doc, keys, expected) => {
+    const editor = createEditor(doc);
+    for (const key of keys) dispatchKey(editor, key);
+    expect(editor.getValue()).toBe(expected);
+  });
+
   it("moves down one line after selecting a line", () => {
     const editor = createEditor("one\ntwo\nthree");
 

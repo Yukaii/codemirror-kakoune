@@ -1,4 +1,5 @@
 import { EditorSelection } from "@codemirror/state";
+import { tokenizeKakrcKeys } from "kakoune-core-js";
 import type { EditorView } from "@codemirror/view";
 import {
   kakouneStateField,
@@ -13,7 +14,7 @@ import {
   type KakouneMode,
   type WhichKeyItem
 } from "./state.js";
-import { handlePipePromptKey } from "./commands.js";
+import { dropReplacedSelections, handlePipePromptKey } from "./commands.js";
 
 /** A single key binding mapping a key sequence to a command. */
 export interface KakouneBinding {
@@ -361,13 +362,7 @@ export class KakouneKeyProcessor {
   }
 
   handle(mode: KakouneMode, key: string, view: EditorView): boolean {
-    // An edit over a whole selection leaves its end before its start, around text nobody selected.
-    const { ranges, mainIndex } = view.state.selection;
-    if (ranges.some(range => range.from > range.to)) {
-      view.dispatch({
-        selection: EditorSelection.create(ranges.map(range => range.from > range.to ? EditorSelection.cursor(range.to) : range), mainIndex)
-      });
-    }
+    dropReplacedSelections(view);
     return this.processKey(mode, key, view, true);
   }
 
@@ -562,7 +557,7 @@ export class KakouneKeyProcessor {
       const namedRegs = view.state.field(kakouneStateField).namedRegisters;
       const macroStr = namedRegs.get("@");
       if (macroStr) {
-        for (const token of tokenizeSimpleKeys(macroStr)) {
+        for (const token of tokenizeKakrcKeys(macroStr)) {
           const curMode = view.state.field(kakouneStateField).mode;
           this.handle(curMode, token, view);
         }
@@ -674,6 +669,11 @@ export class KakouneKeyProcessor {
           return result;
         }
       }
+
+      // A key that does not complete the sequence does nothing. Without a command of its own it is not taken either.
+      this.count = null;
+      this.clearTemporaryNormalIfDone();
+      return bindings.some(binding => binding.keys[0] === key);
     }
 
     const single = bindings.find(binding => binding.keys.length === 1 && binding.keys[0] === key);

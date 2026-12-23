@@ -1,4 +1,4 @@
-import type { EditorHost, SelectionRange } from "./types.js";
+import type { EditorHost, LineInfo, SelectionRange } from "./types.js";
 import { isEmptyRange, rangeFrom, rangeTo } from "./types.js";
 import {
   characterEnd,
@@ -81,19 +81,35 @@ function verticalPos(editor: EditorHost, pos: number, delta: number, to: "column
   if (next.number === line.number) return pos;
   if (to === "lineBreak") return next.to;
   const last = to === "column" ? next.text.length : characterStart(next.text, next.text.length);
-  const column = Math.min(pos - line.from, last);
-  const isInsideCharacter = /[\uD800-\uDBFF][\uDC00-\uDFFF]/.test(next.text.slice(Math.max(0, column - 1), column + 1));
-  return next.from + column - (isInsideCharacter ? 1 : 0);
+  return columnPos(next, Math.min(pos - line.from, last));
+}
+
+/** The position at `column`, or the start of the character that is there. */
+function columnPos(line: LineInfo, column: number): number {
+  const isInsideCharacter = /[\uD800-\uDBFF][\uDC00-\uDFFF]/.test(line.text.slice(Math.max(0, column - 1), column + 1));
+  return line.from + column - (isInsideCharacter ? 1 : 0);
+}
+
+/** Whether the cursor of `x` was moved to a line before the anchor: from the start of a line back to a line break. */
+function isExtendedLine(editor: EditorHost, doc: string, { anchor, head }: SelectionRange): boolean {
+  if (head >= anchor || doc[head] !== "\n" || editor.lineAt(head).text === "") return false;
+  const first = characterStart(doc, anchor);
+  return editor.lineAt(first).from === first;
 }
 
 function extendVertically(editor: EditorHost, delta: number): boolean {
   const doc = editor.getDoc();
+  // After a final line break there is no line for Kakoune.
+  const lastLine = editor.getLineCount() - (doc.endsWith("\n") ? 1 : 0);
   editor.setSelections(editor.getSelections().map(range => {
+    const cursor = cursorStart(doc, range);
+    const { number } = editor.lineAt(cursor);
     // Whole lines stay whole. Other selections don't take in the line break of a shorter line.
     const isForward = range.head > range.anchor;
-    const target = range.linewise && isForward ? "lineBreak" : "character";
-    const next = extendTo(doc, range, verticalPos(editor, cursorStart(doc, range), delta, target));
-    return range.linewise && isForward === next.head > next.anchor ? { ...next, linewise: true } : next;
+    const isLine = isForward ? range.linewise : isExtendedLine(editor, doc, range);
+    const lines = Math.min(delta, Math.max(0, lastLine - number));
+    const next = extendTo(doc, range, verticalPos(editor, cursor, lines, isLine ? "lineBreak" : "character"));
+    return isLine && next.head > next.anchor ? { ...next, linewise: true } : next;
   }));
   return true;
 }
@@ -483,8 +499,8 @@ export function copySelectionsOnNextLines(editor: EditorHost, direction: 1 | -1 
 
       const anchorTarget = editor.line(anchorLine.number + lineOffset);
       const cursorTarget = editor.line(cursorLine.number + lineOffset);
-      const nextAnchor = anchorTarget.from + anchor - anchorLine.from;
-      const nextCursor = cursorTarget.from + cursor - cursorLine.from;
+      const nextAnchor = columnPos(anchorTarget, anchor - anchorLine.from);
+      const nextCursor = columnPos(cursorTarget, cursor - cursorLine.from);
       if (nextAnchor <= anchorTarget.to && nextCursor <= cursorTarget.to) {
         const copy = isEmptyRange(sel) ? { anchor: nextCursor, head: nextCursor } : characterRange(doc, nextAnchor, nextCursor);
         additions.push({ ...copy, linewise: sel.linewise });

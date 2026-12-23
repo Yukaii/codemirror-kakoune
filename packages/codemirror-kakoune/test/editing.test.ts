@@ -253,6 +253,22 @@ describe("keys that wait for a character", () => {
     press(view, "d");
     expect(view.state.doc.toString()).toBe("bc");
   });
+
+  it.each(["grl", "gdl", "vrl", "<A-i>rl"])("drops the key that does not complete a sequence: %s", keys => {
+    const view = createView("abcdef\n");
+    press(view, keys);
+    expect(view.state.doc.toString()).toBe("abcdef\n");
+    expect(describeSelections(view)).toBe("1.2,1.2");
+  });
+
+  it("macros replay Escape and Enter", () => {
+    const view = createView("one\ntwo\n");
+    const processor = new KakouneKeyProcessor(buildKakouneCommands());
+    const keys = (names: string[]) => names.forEach(key => processor.handle(view.state.field(kakouneStateField).mode, key, view));
+    keys(["Q", "i", "-", "<Esc>", "j", "Q", "q"]);
+    expect(view.state.field(kakouneStateField).mode).toBe("select");
+    expect(view.state.doc.toString()).toBe("-one\nt-wo\n");
+  });
 });
 
 describe("finding characters", () => {
@@ -346,6 +362,32 @@ describe("keys that extend, then other keys", () => {
     }
   });
 
+  it.each([
+    ["one\n\ntwo\n", "jbd", "\n\ntwo\n"], ["one\n  two\n", "jbd", "\n  two\n"], ["one\ntwo\n", "jbd", "\ntwo\n"],
+    ["one\n\n\ntwo\n", "jjjbd", "\n\n\ntwo\n"], ["a one\n\ntwo\n", "jbbd", "one\n\ntwo\n"]
+  ])("%j, %s: b at the start of a line keeps the character there", (doc, keys, expected) => {
+    expect(run(doc, keys)).toBe(expected);
+  });
+
+  it.each([
+    ["one two\n", "JKd", "ne two\n"], ["one two\n", "xJd", ""], ["one\ntwo\n", "jJKd", "wo\n"], ["one\ntwo\n", "5Jd", "wo\n"]
+  ])("%j, %s: J stops at the last line", (doc, keys, expected) => {
+    expect(run(doc, keys)).toBe(expected);
+  });
+
+  it.each([
+    ["one\ntwo\nthree\n", "jxKJd", "one\nthree\n"], ["one\ntwo\nthree\n", "jjxKKJJd", "one\ntwo\n"],
+    ["one\ntwo\nthree\n", "jjxKKd", "onehree\n"], ["one\ntwo\nthree\n", "jxKJJd", "one\n"]
+  ])("%j, %s: whole lines stay whole when the cursor passes the anchor", (doc, keys, expected) => {
+    expect(run(doc, keys)).toBe(expected);
+  });
+
+  it("& aligns where selections start, on whichever line their cursor is", () => {
+    const view = createView("a one\nb\nccc two\n", EditorSelection.create([EditorSelection.range(2, 7), EditorSelection.range(12, 15)]));
+    press(view, "&");
+    expect(view.state.doc.toString()).toBe("a   one\nb\nccc two\n");
+  });
+
   it("J does not take in the line break of a shorter line", () => {
     const view = createView("abcd\nef\n");
     press(view, "llJ");
@@ -393,6 +435,8 @@ describe("characters outside the basic plane", () => {
 
   it("are not split by a vertical motion", () => {
     expect(run("abc\na👍c\n", "lljd")).toBe("abc\nac\n");
+    expect(run("abc\n👍👍\n", "lCd")).toBe("ac\n👍\n");
+    for (const keys of ["l<C-f>d", "l<C-d>d"]) expect(run(`abc\n${"👍👍\n".repeat(40)}`, keys)).not.toMatch(/[\ud800-\udbff](?![\udc00-\udfff])/);
   });
 });
 
@@ -465,6 +509,29 @@ describe("stored selections when the document changes", () => {
     expect(view.dom.querySelectorAll(".cm-kakoune-selection")).toHaveLength(0);
     press(view, "d");
     expect(view.state.doc.toString()).toBe("aZfgh");
+  });
+
+  it.each([["s.<Enter>d"], ["S[a-z]<Enter>d"], ["/HEI<Enter><C-o>d"]])("does not act on text that replaced the selection of a prompt: %s", keys => {
+    const view = createView("abcdefgh foo", { anchor: 2, head: 4 });
+    const [open, commit] = keys.split("<Enter>");
+    press(view, open);
+    remote(view, 1, 5, "THEIRS");
+    press(view, `<Enter>${commit}`);
+    // There is a cursor before it, on its first character.
+    expect(view.state.doc.toString()).toBe("aHEIRSfgh foo");
+  });
+
+  it("does not pipe text that replaced the selection", () => {
+    const onPipe = jest.fn(({ inputs }: { inputs: string[] }) => inputs.map(() => "MINE"));
+    const view = new EditorView({
+      state: EditorState.create({ doc: "abcdefgh foo", selection: { anchor: 2, head: 4 }, extensions: [kakoune({ onPipe })] }),
+      parent: document.body
+    });
+    press(view, "|x");
+    remote(view, 1, 5, "THEIRS");
+    press(view, "<Enter>");
+    expect(onPipe.mock.calls[0][0].inputs).toEqual([""]);
+    expect(view.state.doc.toString()).toContain("THEIRS");
   });
 
   it("jumps back to where the text went", () => {

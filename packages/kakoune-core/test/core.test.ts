@@ -37,6 +37,7 @@ import {
   selectWordBackward,
   selectWordEnd,
   selectWordForward,
+  normalizeKeyStroke,
   parseKakrc,
   type EditorHost,
   type KakouneBinding,
@@ -501,5 +502,20 @@ describe("KakounePromptController", () => {
 
     clearOtherSelections(editor);
     expect(editor.getSelections()).toEqual([{ anchor: 2, head: 3 }]);
+  });
+});
+
+describe("normalizeKeyStroke", () => {
+  const stroke = (init: Partial<KeyboardEvent>) => normalizeKeyStroke({ code: "", ...init } as KeyboardEvent);
+
+  it("keeps Shift in Alt+letter only", () => {
+    expect(stroke({ key: "u", code: "KeyU", altKey: true })).toBe("<A-u>");
+    expect(stroke({ key: "U", code: "KeyU", altKey: true, shiftKey: true })).toBe("<A-U>");
+    // What macOS reports for Option+U and Option+Shift+J.
+    expect(stroke({ key: "Dead", code: "KeyU", altKey: true, shiftKey: true })).toBe("<A-U>");
+    expect(stroke({ key: "Ô", code: "KeyJ", altKey: true, shiftKey: true })).toBe("<A-J>");
+    expect(stroke({ key: "A", code: "KeyA", altKey: true })).toBe("<A-a>"); // Caps Lock
+    expect(stroke({ key: "O", code: "KeyO", ctrlKey: true, shiftKey: true })).toBe("<C-o>");
+    expect(stroke({ key: ":", code: "Semicolon", altKey: true, shiftKey: true })).toBe("<A-:>");
   });
 });

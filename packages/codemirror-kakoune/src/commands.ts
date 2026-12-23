@@ -598,7 +598,21 @@ function executeSimplePipeCommand(input: string, command: string): string {
   return input;
 }
 
+/**
+ * An edit over a whole selection leaves its end before its start, around text
+ * nobody selected. Makes such a selection a cursor.
+ */
+export function dropReplacedSelections(view: EditorView): void {
+  const { ranges, mainIndex } = view.state.selection;
+  if (ranges.some(range => range.from > range.to)) {
+    view.dispatch({
+      selection: EditorSelection.create(ranges.map(range => range.from > range.to ? EditorSelection.cursor(range.to) : range), mainIndex)
+    });
+  }
+}
+
 export function commitPipePrompt(view: EditorView): boolean {
+  dropReplacedSelections(view);
   const kakoune = view.state.field(kakouneStateField);
   const prompt = kakoune.pipePrompt;
   if (!prompt) {
@@ -1916,6 +1930,7 @@ export function cancelSplitPrompt(view: EditorView): boolean {
  * the next match. Restores the original selection from before the prompt.
  */
 export function commitSearchPrompt(view: EditorView): boolean {
+  dropReplacedSelections(view);
   const prompt = view.state.field(kakouneStateField).searchPrompt;
   if (prompt === null) {
     return false;
@@ -1974,6 +1989,7 @@ export function commitSearchPrompt(view: EditorView): boolean {
 
 /** Commits the select prompt and selects all regex matches in current selections. */
 export function commitSelectPrompt(view: EditorView): boolean {
+  dropReplacedSelections(view);
   const prompt = view.state.field(kakouneStateField).selectPrompt;
   if (prompt === null) {
     return false;
@@ -1991,6 +2007,7 @@ export function commitSelectPrompt(view: EditorView): boolean {
 
 /** Commits the split prompt and splits selections on regex matches. */
 export function commitSplitPrompt(view: EditorView): boolean {
+  dropReplacedSelections(view);
   const prompt = view.state.field(kakouneStateField).splitPrompt;
   if (prompt === null) {
     return false;
@@ -2364,7 +2381,9 @@ function movePosByLines(view: EditorView, pos: number, delta: number): number {
   const column = pos - line.from;
   const nextLineNumber = clamp(line.number + delta, 1, doc.lines);
   const nextLine = doc.line(nextLineNumber);
-  return clamp(nextLine.from + column, nextLine.from, nextLine.to);
+  const next = clamp(nextLine.from + column, nextLine.from, nextLine.to);
+  const isInsideCharacter = /[\uD800-\uDBFF][\uDC00-\uDFFF]/.test(doc.sliceString(Math.max(0, next - 1), next + 1));
+  return next - (isInsideCharacter ? 1 : 0);
 }
 
 export function scrollPageMoveSelections(view: EditorView, direction: 1 | -1, half: boolean, count = 1): boolean {

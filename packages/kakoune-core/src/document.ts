@@ -109,8 +109,13 @@ export function moveWordBackwardRange(doc: string, range: SelectionRange): Selec
     head -= 1;
   }
 
-  const startsHere = getCharClass(doc[cursor]) !== getCharClass(doc[cursor - 1]);
-  return { anchor: startsHere ? cursor : characterEnd(doc, cursor), head };
+  const startsHere = doc[cursor - 1] === "\n" || getCharClass(doc[cursor]) !== getCharClass(doc[cursor - 1]);
+  let anchor = startsHere ? cursor : characterEnd(doc, cursor);
+  // Line breaks before the cursor are not a part of what is selected.
+  while (anchor > head + 1 && doc[anchor - 1] === "\n") {
+    anchor -= 1;
+  }
+  return { anchor, head };
 }
 
 export function moveWordEndRange(doc: string, range: SelectionRange): SelectionRange {
