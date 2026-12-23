@@ -52,6 +52,7 @@ import {
   type KakouneSessionEvent,
   type KakouneUIMessage,
 } from "kakoune-wasm";
+import { compositionObserver, isComposedInput, refuseInput } from "../composition.js";
 import { PromptInput } from "./prompt-input.js";
 import {
   charAfter,
@@ -263,7 +264,7 @@ const insertionField = StateField.define<number | null>({
 // insertion, like the changes that come from Kakoune (see `onEvent`).
 const joinComposition = EditorState.transactionFilter.of((tr) => {
   const { startState } = tr;
-  if (!tr.docChanged || !tr.isUserEvent("input.type") || tr.annotation(kakouneSync)) return tr;
+  if (!tr.docChanged || tr.annotation(kakouneSync) || !(tr.isUserEvent("input.type") || isComposedInput(tr))) return tr;
   if (startState.field(kakouneModeField) !== "insert" || !startState.facet(optionsFacet).history) return tr;
   const inserted = startState.field(insertionField);
   // First, since the first time counts.
@@ -273,13 +274,8 @@ const joinComposition = EditorState.transactionFilter.of((tr) => {
 // An input method composes into the document whatever the mode. Only insert
 // mode takes text; anywhere else it would replace the selection. (A prompt has
 // its own field, see `PromptInput`.)
-const refuseComposition = EditorState.transactionFilter.of((tr) => {
-  if (!tr.docChanged || !tr.isUserEvent("input.type") || tr.startState.field(kakouneModeField) === "insert") return tr;
-  // Chrome also deletes the selection when a refused composition is cancelled.
-  let insertsText = false;
-  tr.changes.iterChanges((_fromA, _toA, _fromB, _toB, inserted) => (insertsText ||= inserted.length > 0));
-  return insertsText && !tr.isUserEvent("input.type.compose") ? tr : [];
-});
+const refuseComposition = EditorState.transactionFilter.of((tr) =>
+  isComposedInput(tr) && tr.startState.field(kakouneModeField) !== "insert" ? [] : tr);
 
 /** Kakoune's selections, as offsets that follow the document's changes. */
 const drawnField = StateField.define<DrawnSelections>({
@@ -782,14 +778,18 @@ function sessionFor(view: EditorView) {
 
 function handleKeydown(event: KeyboardEvent, view: EditorView): boolean {
   const session = sessionFor(view);
+  // On macOS, Option+i, u, n, e and ` begin an accented character. They are
+  // Kakoune's Alt keys where it takes no text.
+  const deadKeys = !["insert", "prompt"].includes(view.state.field(kakouneModeField));
+  const isAltKey = deadKeys && event.key === "Dead" && event.altKey;
   // Let IME composition reach the text field; its result is handled there.
-  if (!session || event.isComposing || event.keyCode === 229) return false;
+  if (!session || event.isComposing || (event.keyCode === 229 && !isAltKey)) return false;
   composedOutsideInsert.delete(view);
   if (view.state.facet(optionsFacet).onKey?.(event, view)) {
     event.preventDefault();
     return true;
   }
-  const key = keyFromEvent(event) ?? (isTextKey(event) ? charKey(event.key) : undefined);
+  const key = keyFromEvent(event, deadKeys) ?? (isTextKey(event) ? charKey(event.key) : undefined);
   if (key === undefined) return false;
   event.preventDefault();
   typeKeys(view, session, key);
@@ -820,6 +820,7 @@ function handleBeforeInput(event: InputEvent, view: EditorView): boolean {
     // What an input method commits after all: text, not normal mode commands.
     // The next one is typed again; a virtual keyboard has no key press before it.
     if (event.inputType === "insertText") composedOutsideInsert.delete(view);
+    refuseInput(view);
   } else if (event.inputType === "insertText" && event.data) {
     typeKeys(view, session, charKeys(event.data));
   } else if (event.inputType === "deleteContentBackward") {
@@ -983,6 +984,7 @@ export function kakouneWasm(options: KakouneWasmOptions): Extension {
     kakouneSelectionsField,
     kakouneShellBusyField,
     refuseWhileBusy,
+    compositionObserver,
     refuseComposition,
     insertionField,
     joinComposition,

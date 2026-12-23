@@ -28,14 +28,14 @@ function charFromCode(e: KeyboardEvent): string | undefined {
   return pair && pair[e.shiftKey ? 1 : 0];
 }
 
+/** On macOS some browsers report Option as AltGraph, but there it is Kakoune's Alt. */
+const holdsAltGraph = (e: KeyboardEvent) => e.getModifierState("AltGraph") && !/Mac|iP(hone|ad|od)/.test(navigator.platform);
+
 /**
  * Whether the key types a character with AltGr, such as "@" with AltGr+Q. On
- * Windows, Ctrl and Alt are reported as held then. On macOS some browsers
- * report Option as AltGraph, but there it is Kakoune's Alt.
+ * Windows, Ctrl and Alt are reported as held then.
  */
-function isAltGraph(e: KeyboardEvent): boolean {
-  return [...e.key].length === 1 && e.getModifierState("AltGraph") && !/Mac|iP(hone|ad|od)/.test(navigator.platform);
-}
+const isAltGraph = (e: KeyboardEvent) => [...e.key].length === 1 && holdsAltGraph(e);
 
 /** Whether the key is a character to type, not a shortcut. */
 export function isTextKey(e: KeyboardEvent): boolean {
@@ -50,9 +50,13 @@ export function charKey(ch: string): string {
 /**
  * Translate a keydown into a Kakoune key, or undefined when the event should
  * be left to the text input path (plain printable characters, IME, ...).
+ *
+ * With `deadKeys`, Alt with a dead key is a key as well, such as Option+i, which
+ * begins an accented character on macOS. Set it when Kakoune takes no text.
  */
-export function keyFromEvent(e: KeyboardEvent): string | undefined {
-  if (e.isComposing || e.key === "Dead" || e.key === "Process") return undefined;
+export function keyFromEvent(e: KeyboardEvent, deadKeys = false): string | undefined {
+  if (e.isComposing || e.key === "Process") return undefined;
+  if (e.key === "Dead" && !(deadKeys && e.altKey && !holdsAltGraph(e))) return undefined;
   if (["Shift", "Control", "Alt", "Meta", "CapsLock"].includes(e.key)) return undefined;
   if (e.metaKey) return undefined; // leave Cmd shortcuts (copy/paste/...) to the browser
 

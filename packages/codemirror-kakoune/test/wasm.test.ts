@@ -649,6 +649,73 @@ describe("kakouneWasm (CodeMirror 6) input methods", () => {
     view.destroy();
   });
 
+  /** CodeMirror deletes a selection of several lines when a composition starts. */
+  const start = (view: EditorView, type = "compositionstart") =>
+    view.contentDOM.dispatchEvent(new CompositionEvent(type, { bubbles: true }));
+
+  it.each(["compositionstart", "compositionupdate"])("keep selected lines in normal mode at %s", async (type) => {
+    const { view, session } = createView("one\ntwo\nthree", {});
+    session.emit({ selections: at([0, 0, 1, 3]) });
+    start(view, type);
+    expect(view.state.doc.toString()).toBe("one\ntwo\nthree");
+    expect(view.state.selection.main).toMatchObject({ anchor: 0, head: 8 });
+    expect(session.replace).not.toHaveBeenCalled();
+    // The host's own edits are none of this.
+    await Promise.resolve();
+    view.dispatch({ changes: { from: 0, to: 4 }, userEvent: "input" });
+    session.emit({ changes: [[0, 1, ""]] });
+    expect(view.state.doc.toString()).toBe("three");
+    view.destroy();
+  });
+
+  it("don't change the text in normal mode when Chrome takes one back", async () => {
+    const { view, session } = createView("one\ntwo\n", {});
+    session.emit({ selections: at([0, 0, 1, 3]) });
+    const input = (type: string, init: InputEventInit) =>
+      view.contentDOM.dispatchEvent(new InputEvent(type, { ...init, bubbles: true, cancelable: true }));
+    input("input", { inputType: "insertCompositionText", data: "ㄋ", isComposing: true });
+    input("beforeinput", { inputType: "deleteContentBackward" });
+    // What it leaves of the whole document isn't always empty.
+    const edit = { changes: { from: 0, to: 8, insert: " \n" }, userEvent: "input.type" };
+    view.dispatch(edit);
+    expect(view.state.doc.toString()).toBe("one\ntwo\n");
+    expect(session.keys).not.toHaveBeenCalled();
+    // Other input, such as a spelling correction, comes in as before.
+    await new Promise((resolve) => setTimeout(resolve));
+    view.dispatch(edit);
+    expect(view.state.doc.toString()).toBe(" \n");
+    view.destroy();
+  });
+
+  it("replace selected lines in insert mode, as one undo step", () => {
+    const { view, session } = createView("one\ntwo\nthree", { history: { undo, redo } }, history());
+    session.emit({ mode: "insert", selections: at([0, 0, 0, 0]), input: true });
+    view.dispatch({ selection: { anchor: 0, head: 7 } });
+    const now = jest.spyOn(Date, "now").mockReturnValue(1e12);
+    start(view);
+    expect(view.state.doc.toString()).toBe("\nthree");
+    now.mockReturnValue(1e12 + 5000);
+    view.dispatch({ changes: { from: 0, insert: "你" }, userEvent: "input.type.compose.start" });
+    undo(view);
+    expect(view.state.doc.toString()).toBe("one\ntwo\nthree");
+    view.destroy();
+  });
+
+  it("don't take Option with a dead key, but where it types an accent", () => {
+    const { view, session } = createView("one", {});
+    const dead = { altKey: true, code: "KeyI", keyCode: 229 };
+    expect(press(view, "Dead", dead).defaultPrevented).toBe(true);
+    session.emit({ mode: "next-key[object-select-inner]" });
+    expect(press(view, "Dead", dead).defaultPrevented).toBe(true);
+    expect(session.keys.mock.calls).toEqual([["<a-i>"], ["<a-i>"]]);
+    session.emit({ mode: "insert" });
+    expect(press(view, "Dead", dead).defaultPrevented).toBe(false);
+    session.emit({ mode: "normal" });
+    expect(press(view, "Dead", { code: "KeyI", keyCode: 229 }).defaultPrevented).toBe(false);
+    expect(session.keys).toHaveBeenCalledTimes(2);
+    view.destroy();
+  });
+
   it("ends a refused composition, and does not run its text as commands", async () => {
     const { view, session } = createView("one", {});
     const ended = jest.fn();

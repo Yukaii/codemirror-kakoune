@@ -79,6 +79,7 @@ new EditorView({
   filter changes or drops an edit of Kakoune's, Kakoune's buffer is corrected.
 - In a `readOnly` editor, motions and selections work and edits report "buffer is read-only".
 - An input method composes in insert mode and in prompts. In normal mode its text is ignored.
+  On macOS, Option+i, u, n, e and backquote are Alt keys in normal mode, and begin an accent elsewhere.
   While a prompt is open, the focus is in a hidden text field inside the editor. To your app the
   editor stays focused (`view.hasFocus`, `focusChanged`, `blur`), and your key bindings work.
 - `kakouneSession(view)?.exec("set-option global indentwidth 2")` runs Kakoune commands;

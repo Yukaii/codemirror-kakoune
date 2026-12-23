@@ -38,3 +38,16 @@ test("Ctrl and Alt are Kakoune's, and so is Option on macOS", () => {
   assert.equal(keyFromEvent(option), "<a-q>");
   assert.equal(isTextKey(option), false);
 });
+
+test("Alt with a dead key is a key only on request", () => {
+  on("MacIntel");
+  // Option+i on a US layout begins a character with a circumflex.
+  const dead = (code, init) => press("Dead", { code, altKey: true, graph: true, keyCode: 229, ...init });
+  assert.equal(keyFromEvent(dead("KeyI")), undefined);
+  assert.equal(keyFromEvent(dead("KeyI"), true), "<a-i>");
+  assert.equal(keyFromEvent(dead("KeyN", { shiftKey: true }), true), "<a-N>");
+  assert.equal(keyFromEvent(dead("Backquote"), true), "<a-`>");
+  assert.equal(keyFromEvent(dead("KeyI", { altKey: false }), true), undefined);
+  on("Win32");
+  assert.equal(keyFromEvent(dead("KeyI", { ctrlKey: true }), true), undefined); // AltGr
+});
