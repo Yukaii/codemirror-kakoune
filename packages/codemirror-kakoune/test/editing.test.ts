@@ -24,6 +24,7 @@ function press(view: EditorView, keys: string): void {
     view.contentDOM.dispatchEvent(new KeyboardEvent("keydown", {
       key: name ? named[name] ?? name : token,
       altKey: modifier === "A",
+      shiftKey: modifier === "A" && name !== name.toLowerCase(),
       ctrlKey: modifier === "C",
       bubbles: true,
       cancelable: true
@@ -380,6 +381,22 @@ describe("keys that extend, then other keys", () => {
     ["one\ntwo\nthree\n", "jjxKKd", "onehree\n"], ["one\ntwo\nthree\n", "jxKJJd", "one\n"]
   ])("%j, %s: whole lines stay whole when the cursor passes the anchor", (doc, keys, expected) => {
     expect(run(doc, keys)).toBe(expected);
+  });
+
+  it.each([
+    ["gl<A-i>wd", "one \nthree\n"], ["gl<A-a>wd", "one \nthree\n"], ["glBd", "one \nthree\n"], ["gl<A-f>td", "one \nthree\n"],
+    ["gld", "one tw\nthree\n"], ["gllgld", "one twothree\n"]
+  ])("%s: gl goes to the last character, not to the line break", (keys, expected) => {
+    expect(run("one two\nthree\n", keys)).toBe(expected);
+  });
+
+  it.each([
+    ["j<A-O>", "3.1,3.1"], ["jl<A-O>", "3.2,3.2"], ["jx<A-O>", "3.1,3.4"], ["LJ<A-O>", "2.1,3.2"],
+    ["j<A-o>", "2.1,2.1"], ["jx<A-o>", "2.1,2.4"], ["C<A-O>", "2.1,2.1 4.1,4.1"], ["C<A-o>", "1.1,1.1 3.1,3.1"]
+  ])("%s: the selection stays on its text when an empty line is added", (keys, expected) => {
+    const view = createView("one\ntwo\nthree\n");
+    press(view, keys);
+    expect(describeSelections(view)).toBe(expected);
   });
 
   it("& aligns where selections start, on whichever line their cursor is", () => {

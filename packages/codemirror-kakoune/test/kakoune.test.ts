@@ -234,7 +234,7 @@ describe("KakouneKeyProcessor", () => {
 
     expect(processor.handle("select", "g", view)).toBe(true);
     expect(processor.handle("select", "l", view)).toBe(true);
-    expect(view.state.selection.main.head).toBe(10);
+    expect(view.state.selection.main.head).toBe(9);
   });
 
   it("supports goto top and bottom aliases through gk and gj", () => {

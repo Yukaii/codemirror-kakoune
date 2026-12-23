@@ -338,9 +338,9 @@ describe("CM5 advertised key audit", () => {
 
   it.each([
     ["0", [], { line: 1, ch: 0 }],
-    ["$", [], { line: 1, ch: 3 }],
+    ["$", [], { line: 1, ch: 2 }],
     ["g h", ["g", "h"], { line: 1, ch: 0 }],
-    ["g l", ["g", "l"], { line: 1, ch: 3 }],
+    ["g l", ["g", "l"], { line: 1, ch: 2 }],
     ["g k", ["g", "k"], { line: 0, ch: 0 }],
     ["g j", ["g", "j"], { line: 2, ch: 5 }],
     ["g g", ["g", "g"], { line: 0, ch: 0 }]
@@ -464,12 +464,23 @@ describe("CM5 advertised key audit", () => {
 
   it.each([
     ["one\n\ntwo\n", "jbd", "\n\ntwo\n"], ["one\n  two\n", "jbd", "\n  two\n"],
-    ["one two\n", "JKd", "ne two\n"], ["one\ntwo\nthree\n", "jxKJd", "one\nthree\n"]
-  ])("%j, %s: b, J and K select what they do in Kakoune", (doc, keys, expected) => {
+    ["one two\n", "JKd", "ne two\n"], ["one\ntwo\nthree\n", "jxKJd", "one\nthree\n"],
+    ["one two\nthree\n", "glBd", "one \nthree\n"]
+  ])("%j, %s: b, J, K and gl select what they do in Kakoune", (doc, keys, expected) => {
     const editor = createEditor(doc);
     for (const key of keys) dispatchKey(editor, key);
     expect(editor.getValue()).toBe(expected);
   });
+
+  it.each([["o", { line: 1, ch: 0 }, { line: 2, ch: 0 }], ["O", { line: 2, ch: 0 }, { line: 3, ch: 0 }]])(
+    "keeps the selected line when Alt-%s adds an empty one",
+    (key, anchor, head) => {
+      const editor = createEditor("one\ntwo\nthree\n");
+      for (const each of "jx") dispatchKey(editor, each);
+      dispatchKey(editor, key, { altKey: true, shiftKey: key === "O" });
+      expect(editor.listSelections()[0]).toMatchObject({ anchor, head });
+    }
+  );
 
   it("moves down one line after selecting a line", () => {
     const editor = createEditor("one\ntwo\nthree");

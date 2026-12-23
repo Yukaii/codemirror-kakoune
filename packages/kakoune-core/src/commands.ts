@@ -188,7 +188,7 @@ export function moveLineStart(editor: EditorHost): boolean {
 }
 
 export function moveLineEnd(editor: EditorHost): boolean {
-  return moveSelections(editor, range => editor.lineAt(range.head).to);
+  return moveSelections(editor, range => lineEndCharacter(editor, range.head));
 }
 
 export function extendLineStart(editor: EditorHost): boolean {
@@ -518,10 +518,18 @@ export function copySelectionsOnNextLines(editor: EditorHost, direction: 1 | -1 
 
 function addEmptyLines(editor: EditorHost, direction: "above" | "below"): boolean {
   const doc = editor.getDoc();
-  const positions = editor.getSelections().map(range => lineEdge(editor, doc, range, direction)).sort((a, b) => b - a);
+  const selections = editor.getSelections();
+  const positions = selections.map(range => lineEdge(editor, doc, range, direction)).sort((a, b) => b - a);
   for (const at of positions) {
     editor.replaceRange(at, at, "\n");
   }
+  // The same characters stay selected. An editor would move an edge at an insertion to either side.
+  const moved = (pos: number) => pos + positions.filter(at => direction === "above" ? at <= pos : at < pos).length;
+  editor.setSelections(selections.map(range => {
+    const from = moved(rangeFrom(range));
+    const to = isEmptyRange(range) ? from : moved(rangeTo(range) - 1) + 1;
+    return range.head < range.anchor ? { ...range, anchor: to, head: from } : { ...range, anchor: from, head: to };
+  }));
   return true;
 }
 
