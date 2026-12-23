@@ -94,7 +94,17 @@ export class PromptInput {
   private leave() {
     // Not `contentDOM.focus()`: Chrome then puts the caret at the start of the
     // text, which CodeMirror would take for a selection of the user's.
-    if (this.hasFocus) this.view.focus();
+    if (this.hasFocus) this.focusEditor();
+  }
+
+  private focusEditor() {
+    const { view } = this;
+    view.focus();
+    // CodeMirror does not restore the selection if it has not heard of the
+    // prompt's focus yet: a quick `/<esc>` is over before the browser says so.
+    const { anchor, head } = view.state.selection.main;
+    const from = view.domAtPos(anchor), to = view.domAtPos(head);
+    (view.root as Document).getSelection()?.setBaseAndExtent(from.node, from.offset, to.node, to.offset);
   }
 
   /** Show the text being composed after the prompt's text. */
@@ -114,7 +124,7 @@ export class PromptInput {
       contentDOM.focus({ preventScroll: true });
       // The view may be in the middle of an update; see `leave`.
       queueMicrotask(() => {
-        if (this.view.root.activeElement === contentDOM) this.view.focus();
+        if (this.view.root.activeElement === contentDOM) this.focusEditor();
       });
     }
     for (const type of this.focusEvents) this.view.dom.removeEventListener(type, this.hideFocusChange, true);

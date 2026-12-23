@@ -99,6 +99,22 @@ describe("lineChangesToSpecs", () => {
     expect(apply(many, [[0, 1, `${many.toUpperCase()}\n`]]) === many.toUpperCase()).toBe(true);
   });
 
+  it("makes no more than some hundred changes in one line, and still changes every character", () => {
+    const line = "const aB = (x) => fooBar(x, 1); ".repeat(3000);
+    const swap = (text: string) => text.replace(/[a-z]/gi, (ch) => (ch < "a" ? ch.toLowerCase() : ch.toUpperCase()));
+    const text = [line, "aB c", line, "aB c"].join("\n");
+    const specs = lineChangesToSpecs(doc(text), [[0, 4, `${swap(text)}\n`]]);
+    expect(ChangeSet.of(specs, text.length).apply(doc(text)).toString() === swap(text)).toBe(true);
+    const inLine = (n: number) => specs.filter(({ from }) => doc(text).lineAt(from).number === n);
+    expect(inLine(1).length).toBeLessThanOrEqual(500);
+    expect(inLine(3).length).toBeLessThanOrEqual(500);
+    // Other lines keep theirs.
+    expect(inLine(4).map(({ insert }) => insert)).toEqual(["Ab", "C"]);
+    // Many lines with few changes do too.
+    const many = Array(2000).fill("a 1 a").join("\n");
+    expect(lineChangesToSpecs(doc(many), [[0, 2000, `${swap(many)}\n`]])).toHaveLength(4000);
+  });
+
   it("never splits a surrogate pair", () => {
     const pairs = ["😀", "😁", "🈀", "a", "b", "\n"];
     let seed = 3;

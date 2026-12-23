@@ -85,6 +85,12 @@ const FAR = 32;
 /** How many steps to spend on all changes of an event; after that, what is left of each is replaced as a whole. */
 const MAX_STEPS = 8_000_000;
 
+/**
+ * More changes than this in one line are put together: an editor takes seconds
+ * for the 100,000 that `~` can make in a line of minified code.
+ */
+const MAX_IN_LINE = 500;
+
 const splitsPair = (text: string, pos: number) =>
   pos > 0 && pos < text.length && isHighSurrogate(text.charCodeAt(pos - 1)) && (text.charCodeAt(pos) & 0xfc00) === 0xdc00;
 
@@ -117,6 +123,23 @@ function splitChange(change: TextChange, a: string, budget: { steps: number }): 
   const byText = splitByText(change, a, budget);
   const size = (changes: TextChange[]) => changes.reduce((sum, { from, to, insert }) => sum + to - from + insert.length, 0);
   return size(byText) < size(byPlace) ? byText : byPlace;
+}
+
+/** Puts neighbours of `changes` to `a`, which is at `from`, together, in a line that has too many. */
+function limitInLines(changes: TextChange[], from: number, a: string): TextChange[] {
+  if (changes.length <= MAX_IN_LINE) return changes;
+  const limited: TextChange[] = [];
+  for (let start = 0, end = 0; start < changes.length; start = end) {
+    const lineEnd = a.indexOf("\n", changes[start].from - from);
+    while (end < changes.length && (lineEnd < 0 || end === start || changes[end].from - from <= lineEnd)) end++;
+    const size = Math.ceil((end - start) / MAX_IN_LINE);
+    for (let i = start; i < end; i += size) {
+      const parts = changes.slice(i, Math.min(i + size, end));
+      const insert = parts.map((part, k) => (k ? a.slice(parts[k - 1].to - from, part.from - from) : "") + part.insert).join("");
+      limited.push({ from: parts[0].from, to: parts[parts.length - 1].to, insert });
+    }
+  }
+  return limited;
 }
 
 /** The parts of a text of the same length that differ, character by character. */
@@ -236,7 +259,8 @@ export function lineChangesToSpecs(
   let added = 0; // lines, by the changes before this one
   const trim = (from: number, before: string, after: string, cursor: number) => {
     const change = trimChange(from, before, after, cursor);
-    return splitChange(change, before.slice(change.from - from, change.to - from), budget);
+    const replaced = before.slice(change.from - from, change.to - from);
+    return limitInLines(splitChange(change, replaced, budget), change.from, replaced);
   };
 
   return changes.flatMap(([line, removed, text]) => {
@@ -308,7 +332,8 @@ export interface SelectionOptions {
 export function kakouneToSelection(doc: Text, sels: KakouneSelections, { insert, caret, then }: SelectionOptions = {}): ConvertedSelections {
   const cursors: number[] = [];
   const anchors: number[] = [];
-  const map = (pos: number) => (then ? then.mapPos(pos) : pos);
+  // What someone else inserts at the cursor goes after a caret, and before a character.
+  const map = (pos: number) => (then ? then.mapPos(pos, insert ? -1 : 1) : pos);
   const ranges = sels.ranges.map(([al, ac, cl, cc]) => {
     const anchor = toOffset(doc, al, ac);
     const cursor = toOffset(doc, cl, cc);

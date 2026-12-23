@@ -37,16 +37,29 @@ await session.text();                        // what Kakoune has, to check it ag
 ```
 
 Sessions share registers, options and hooks, like `kak -c` clients of one server. Keys, pasted text,
-`exec()` and `text()` take effect in the order of the calls. `session.configure()` runs a command of
-the host's own, such as an option, at once.
+`exec()` and `text()` take effect in the order of the calls. `session.exec(command, { immediate: true })`
+runs a setting of the host's own, such as an option, at once, and its events are not `input`. It must
+not change the text.
 
 Kakoune sends the events of all sessions together. If `onEvent` of one makes the host edit another
 session's text (the same document in two editors, say), Kakoune may have changed that text already:
 `session.pendingEvents` has the events still to come. Call `session.flush()` to get them before you
-edit, or map the edit over their changes before `replace()`, and them over the edit.
+edit, or map the edit over their changes before `replace()`, and them over the edit. Both are
+experimental and may change in a minor release. With a shell build, a call waits for those before it,
+so Kakoune may change the text after you have read `pendingEvents` and before it gets your edit. The
+events there have no `input` yet.
 
-`engine.open()` throws if there is an error; with a shell build, which opens the session later,
-`onError` gets it.
+`onError(error)` is called once when an error ends the session: Kakoune could not open it, or it
+failed (a WebAssembly trap, say), which ends all sessions and leaves the engine unusable. Load another
+one then. The session is closed by that time, `session.error` has the error too, and nothing you call
+on it does anything. This is the same in both builds. Without `onError`, `engine.open()` throws an
+error that it knows at once, and others are logged. An error in a Kakoune command is none of these: it
+is shown in the status line, or rejects the promise of `exec()`. Neither is an exception in one of
+your callbacks, which is logged and costs no other event.
+
+`keyFromEvent(event, { text })` gives Kakoune's name for a key press. Say whether Kakoune takes text
+(insert mode, prompts): Option on a Mac then types `[`, `|`, `@` and other characters that some
+keyboards have only there, instead of being Alt. With `text: false`, Option with a dead key is Alt too.
 
 Two more callbacks let the host own what Kakoune can't do for it:
 
@@ -55,7 +68,7 @@ Two more callbacks let the host own what Kakoune can't do for it:
   A kakrc's own mappings of these keys have no effect.
 - `onCommand({ name, force, args })`: gets `:w`, `:q`, `:e`, `:b`, `:db` and the like, which then do
   nothing in Kakoune, and keeps the session on its buffer. Return true for a command that you have
-  done, or a Promise of it, e.g. of a save; anything else, also undefined, is an error.
+  done, or a Promise (or any thenable) of it, e.g. of a save; anything else, also undefined, is an error.
   Without it, `:q` ends the session and `:e` leaves it on a buffer the host doesn't see.
 
 Errors are shown in the status line; `onUndo` returns false for one. After a command that was not
@@ -83,6 +96,10 @@ Of more than 31 different ones in one engine, the rest are U+FFFD in the lines t
 `KakouneEngine.load({ kakrc: true })` sources the bundled kakrc (filetypes, colorschemes,
 the standard commands), then `~/.config/kak/kakrc`. Pass that file's contents as
 `userKakrc`, e.g. from `localStorage`.
+
+Browsers send `<s-ret>` and `<c-h>`, which mean nothing to Kakoune where text is typed. They are
+mapped to `<ret>` and `<backspace>` there, before `config` and `userKakrc`, which can map them to
+something else.
 
 A desktop kakrc rarely works as is: every `%sh{}` fails, and `source` stops at the first
 failing command, so one plugin line hides everything after it. `checkKakrc` tries each

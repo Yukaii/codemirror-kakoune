@@ -66,6 +66,16 @@ export const HOST_SCRIPT = [
 ].join("\n");
 
 /**
+ * Keys that a terminal sends as others, or that do nothing by themselves in
+ * insert mode or a prompt. On one line, to go before a kakrc, which can map them.
+ */
+export const KEYS_SCRIPT = [
+  "map global insert <s-ret> <ret>",
+  "map global prompt <s-ret> <ret>",
+  "map global insert <c-h> <backspace>",
+].join("; ");
+
+/**
  * Hands the commands to the host in the whole engine; run once, for the first
  * session with `onCommand`. Kakoune can't restore them.
  */

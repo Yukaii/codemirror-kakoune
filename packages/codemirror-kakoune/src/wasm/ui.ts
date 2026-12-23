@@ -125,6 +125,13 @@ export class KakouneUI implements Panel {
     this.info.remove();
   }
 
+  /** Kakoune is gone. */
+  clear() {
+    this.handle({ method: "menu_hide", params: [] });
+    this.handle({ method: "info_hide", params: [] });
+    this.status.replaceChildren();
+  }
+
   handle(msg: KakouneUIMessage) {
     const p = msg.params as never[];
     switch (msg.method) {

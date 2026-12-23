@@ -73,7 +73,17 @@ export interface KakouneWasmCm5Options {
    * of them without `onCommand`, so that no command is ignored in silence.
    * It may return a Promise: `:wq` only calls it with "quit" once "write" is done.
    */
-  onCommand?: (command: KakouneHostCommand, cm: CodeMirror.Editor) => boolean | Promise<boolean>;
+  onCommand?: (command: KakouneHostCommand, cm: CodeMirror.Editor) => boolean | PromiseLike<boolean>;
+  /**
+   * Kakoune could not open a session, or failed, which leaves the engine
+   * unusable. The handle is destroyed by then: `cm` is as it was without
+   * Kakoune, with its text. Load another engine and call `kakouneWasm()` again
+   * to go on, or fall back on another key map.
+   *
+   * Without it, `kakouneWasm()` throws an error that it knows at once, and
+   * others are logged.
+   */
+  onError?: (error: unknown, cm: CodeMirror.Editor) => void;
   /** Receives every UI message (draw_status, menu_show, info_show...). */
   onUIMessage?: (message: KakouneUIMessage, cm: CodeMirror.Editor) => void;
   /** Called when Kakoune's input mode changes ("normal", "insert", "prompt"...). */
@@ -87,7 +97,7 @@ export interface KakouneWasmCm5Options {
 }
 
 export interface KakouneWasmCm5Handle {
-  /** The active Kakoune session, or null while restarting after `:q` or after `destroy()`. */
+  /** The active Kakoune session, or null while restarting after `:q`, and after `destroy()` or an error. */
   readonly session: KakouneSession | null;
   /** Kakoune's current input mode ("normal", "insert", "prompt"...). */
   readonly mode: string;
@@ -335,6 +345,15 @@ export function kakouneWasm(cm: CodeMirror.Editor, options: KakouneWasmCm5Option
     session?.resize(rows, cols);
   }
 
+  /** An exception in a callback of the host does not cost the rest of an event. */
+  function notify(callback: () => void) {
+    try {
+      callback();
+    } catch (e) {
+      console.error("[codemirror-kakoune-cm5]", e);
+    }
+  }
+
   function onEvent(e: KakouneSessionEvent) {
     if (destroyed) return;
     if (e.ui) {
@@ -375,11 +394,11 @@ export function kakouneWasm(cm: CodeMirror.Editor, options: KakouneWasmCm5Option
           const current = doc.listSelections();
           lastMirroredSig = selectionSignature(selectionToKakoune(doc, current), converted.mainIndex);
           selections = e.selections;
-          options.onSelectionChange?.(selections, cm);
+          notify(() => options.onSelectionChange?.(selections, cm));
         }
         if (e.mode) {
           setModeAttrs(e.mode);
-          options.onModeChange?.(e.mode, cm);
+          notify(() => options.onModeChange?.(mode, cm));
         }
       });
     } finally {
@@ -395,15 +414,25 @@ export function kakouneWasm(cm: CodeMirror.Editor, options: KakouneWasmCm5Option
       cols: size.cols || 80,
       onEvent,
       onCommand: (command) => (options.onCommand ? options.onCommand(command, cm) : false),
+      onError: failed,
     });
     measure();
+  }
+
+  function failed(error: unknown) {
+    if (destroyed) return;
+    handle.destroy();
+    if (options.onError) options.onError(error, cm);
+    else console.error("[codemirror-kakoune-cm5]", error);
   }
 
   const onKeydown = (_instance: CodeMirror.Editor, event: KeyboardEvent) => {
     const s = activeSession();
     // Let IME composition reach CodeMirror; the result is forwarded as an edit.
     if (!s || event.isComposing || event.keyCode === 229) return;
-    const key = keyFromEvent(event) ?? (isTextKey(event) ? charKey(event.key) : undefined);
+    // Where text is typed, Option on a Mac types `[`, `|`, `@` and the like.
+    const text = ["insert", "prompt"].includes(mode) || mode.startsWith("next-key") || undefined;
+    const key = keyFromEvent(event, { text }) ?? (isTextKey(event) ? charKey(event.key) : undefined);
     if (key === undefined) return;
     event.preventDefault();
     event.stopPropagation();
@@ -431,7 +460,8 @@ export function kakouneWasm(cm: CodeMirror.Editor, options: KakouneWasmCm5Option
   const onPaste = (_instance: CodeMirror.Editor, event: ClipboardEvent) => {
     const s = activeSession();
     const text = event.clipboardData?.getData("text/plain");
-    if (!s || !text) return;
+    // A handler that the host added before took it.
+    if (!s || !text || event.defaultPrevented) return;
     event.preventDefault();
     // As CodeMirror does; Kakoune would keep each "\r".
     void s.paste(text.replace(/\r\n?/g, "\n"));
@@ -537,8 +567,6 @@ export function kakouneWasm(cm: CodeMirror.Editor, options: KakouneWasmCm5Option
     resizeObserver.observe(wrapper);
   }
 
-  open();
-
   const handle: KakouneWasmCm5Handle = {
     get session() {
       return session;
@@ -592,5 +620,11 @@ export function kakouneWasm(cm: CodeMirror.Editor, options: KakouneWasmCm5Option
   };
 
   handles.set(cm, handle);
+  open();
+  const { error } = session!;
+  if (error !== undefined && !options.onError) {
+    handle.destroy();
+    throw error;
+  }
   return handle;
 }

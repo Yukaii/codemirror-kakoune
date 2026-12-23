@@ -39,15 +39,39 @@ test("Ctrl and Alt are Kakoune's, and so is Option on macOS", () => {
   assert.equal(isTextKey(option), false);
 });
 
-test("Alt with a dead key is a key only on request", () => {
+test("Alt with a dead key is a key only where no text is typed", () => {
   on("MacIntel");
   // Option+i on a US layout begins a character with a circumflex.
   const dead = (code, init) => press("Dead", { code, altKey: true, graph: true, keyCode: 229, ...init });
+  const command = { text: false };
   assert.equal(keyFromEvent(dead("KeyI")), undefined);
-  assert.equal(keyFromEvent(dead("KeyI"), true), "<a-i>");
-  assert.equal(keyFromEvent(dead("KeyN", { shiftKey: true }), true), "<a-N>");
-  assert.equal(keyFromEvent(dead("Backquote"), true), "<a-`>");
-  assert.equal(keyFromEvent(dead("KeyI", { altKey: false }), true), undefined);
+  assert.equal(keyFromEvent(dead("KeyI"), { text: true }), undefined);
+  assert.equal(keyFromEvent(dead("KeyI"), command), "<a-i>");
+  assert.equal(keyFromEvent(dead("KeyN", { shiftKey: true }), command), "<a-N>");
+  assert.equal(keyFromEvent(dead("Backquote"), command), "<a-`>");
+  assert.equal(keyFromEvent(dead("KeyI", { altKey: false }), command), undefined);
   on("Win32");
-  assert.equal(keyFromEvent(dead("KeyI", { ctrlKey: true }), true), undefined); // AltGr
+  assert.equal(keyFromEvent(dead("KeyI", { ctrlKey: true }), command), undefined); // AltGr
+});
+
+test("a character typed with Option is one where text is typed", () => {
+  on("MacIntel");
+  const option = (key, code, init) => press(key, { code, altKey: true, graph: true, ...init });
+  const text = { text: true };
+  // A German layout: Option with 5, 6, 7, 8, 9, l and n.
+  for (const [key, code] of [["[", "Digit5"], ["]", "Digit6"], ["|", "Digit7"], ["{", "Digit8"], ["}", "Digit9"], ["@", "KeyL"]])
+    assert.equal(keyFromEvent(option(key, code), text), key);
+  assert.equal(keyFromEvent(option("\\", "Digit7", { shiftKey: true }), text), "\\");
+  assert.equal(keyFromEvent(option("<", "KeyZ"), text), "<lt>");
+  // Letters and signs that no code needs stay Kakoune's, and so does the key's own character.
+  assert.equal(keyFromEvent(option("ß", "KeyS"), text), "<a-s>");
+  assert.equal(keyFromEvent(option("…", "Semicolon"), text), "<a-;>");
+  assert.equal(keyFromEvent(option(";", "Semicolon"), text), "<a-;>");
+  assert.equal(keyFromEvent(option("[", "Digit5", { ctrlKey: true }), text), "<c-a-5>");
+  // Without text, a letter's key is a command, and a digit's is still only good for its character.
+  assert.equal(keyFromEvent(option("@", "KeyL"), { text: false }), "<a-l>");
+  assert.equal(keyFromEvent(option("|", "Digit7"), { text: false }), "|");
+  assert.equal(keyFromEvent(option("|", "Digit7")), "<a-7>");
+  on("Win32");
+  assert.equal(keyFromEvent(press("|", { code: "Digit7", altKey: true }), text), "<a-7>");
 });

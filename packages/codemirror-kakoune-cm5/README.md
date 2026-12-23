@@ -81,6 +81,11 @@ const handle = kakouneWasm(editor, { engine });
 - `:w`, `:q`, `:e`, `:b` and the like show an error, unless you handle them and return true, or a
   Promise of it: `onCommand: ({ name, args }) => name === "write" && save(args[0])`, where `save`
   tells whether it did.
+- If Kakoune can't open a session, or fails later (which goes for all editors of the engine), the
+  handle is destroyed, so the editor is a plain one again, and `onError(error, editor)` is called.
+  Without `onError`, `kakouneWasm()` throws an error that it knows at once, and others are logged.
+- A `paste` handler that you add with `editor.on()` before `kakouneWasm()` can keep a paste from
+  Kakoune with `event.preventDefault()`.
 - No shell exists in WebAssembly: `%sh{}`, `|`, `!` and `$` fail with an error, unless the
   engine gets one (`KakouneEngine.load({ shell, shellBuild: () => import("kakoune-wasm/shell") })`). The editor refuses host edits and
   selections while a shell command runs.

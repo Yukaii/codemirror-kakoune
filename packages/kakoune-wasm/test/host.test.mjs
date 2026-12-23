@@ -481,8 +481,138 @@ test("a session that can't be opened is an error", async () => {
   await load();
   engine.module._kak_bridge_open = () => -1;
   assert.throws(() => open("one"), /could not open/);
+  const errors = [];
+  const onError = (e) => errors.push(e.message);
+  const { session } = open("one", { onError });
+  assert.equal(session.isClosed, true);
+  assert.deepEqual(errors, [], "not before open() has returned");
+  await session.keys("x"); // does nothing
+  assert.deepEqual(errors, ["Kakoune could not open a session"]);
   engine.dispose();
   assert.throws(() => open("one"), /disposed/);
+  open("one", { onError });
+  await wait();
+  assert.deepEqual(errors.slice(1), ["The Kakoune engine was disposed"]);
+});
+
+const silent = async (fn) => {
+  const { error } = console;
+  const logged = [];
+  console.error = (...args) => logged.push(args.at(-1));
+  try {
+    await fn();
+  } finally {
+    console.error = error;
+  }
+  return logged;
+};
+
+test("a trap ends all sessions of the engine, and each is told once", async () => {
+  for (const [name, use] of [
+    ["_kak_tick", (h) => h.session.keys("x")],
+    ["_kak_bridge_keys", (h) => h.session.keys("x")],
+    ["_kak_bridge_replace", (h) => h.session.replace(0, 0, 0, 0, "x")],
+    ["_kak_bridge_paste", (h) => h.session.paste("x")],
+    ["_kak_bridge_exec", (h) => h.session.exec("nop")],
+  ]) {
+    await load();
+    const errors = [];
+    const a = open("one", { name: "a", onError: (e) => errors.push(["a", e.message]) });
+    const b = open("two", { name: "b", onError: (e) => errors.push(["b", e.message]) });
+    await wait();
+    let calls = 0;
+    engine.module[name] = () => {
+      calls++;
+      throw new WebAssembly.RuntimeError("unreachable");
+    };
+    const logged = await silent(async () => {
+      await use(a);
+      await wait();
+      await b.keys("x");
+      await b.session.exec("nop");
+    });
+    assert.deepEqual(errors, [["a", "unreachable"], ["b", "unreachable"]], name);
+    assert.deepEqual([calls, a.session.isClosed, b.session.isClosed, logged], [1, true, true, []], name);
+    assert.throws(() => open("three"), (e) => /has failed/.test(e.message) && e.cause.message === "unreachable");
+    engine.dispose();
+  }
+});
+
+test("without onError, what ends a session is logged", async () => {
+  await load();
+  const host = open("one");
+  await wait();
+  engine.module._kak_tick = () => {
+    throw new WebAssembly.RuntimeError("unreachable");
+  };
+  const logged = await silent(() => host.keys("x"));
+  assert.deepEqual(logged.map((e) => e.message), ["unreachable"]);
+});
+
+test("an exception in a callback of the host costs no other message or event", async () => {
+  await load();
+  const calls = [];
+  const host = open("one", {
+    onUndo(kind) {
+      calls.push(kind);
+      if (kind === "undo") throw new Error("host");
+    },
+    onCommand: (c) => (calls.push(c.name), true),
+  });
+  await wait();
+  const logged = await silent(async () => {
+    void host.session.keys("uU:w<ret>");
+    await host.keys("x");
+  });
+  assert.deepEqual(calls, ["undo", "redo", "write"]);
+  assert.deepEqual(logged.map((e) => e.message), ["host"]);
+  await host.keys("d");
+  assert.equal(host.text, "");
+});
+
+test("onCommand may return any thenable", async () => {
+  await load();
+  const calls = [];
+  const host = open("one", {
+    onCommand: (c) => (calls.push(c.name), { then: (done) => void setTimeout(done, 5, c.name === "write") }),
+  });
+  await host.keys(":wq<ret>");
+  await new Promise((r) => setTimeout(r, 30));
+  assert.deepEqual(calls, ["write", "quit"]);
+  assert.equal(host.status, "':wq' is not available in this editor");
+});
+
+test("a setting that is made at once neither waits for keys nor counts as input", async () => {
+  await load();
+  const host = open("one", {});
+  await wait();
+  const inputs = [];
+  host.session.options.onEvent = (e) => e.selections && inputs.push(!!e.input);
+  void host.session.exec("select 1.2,1.2", { immediate: true });
+  await wait();
+  void host.session.exec("select 1.3,1.3");
+  await wait();
+  assert.deepEqual(inputs, [false, true]);
+  const order = [];
+  void host.session.paste("x").then(() => order.push("paste"));
+  void host.session.exec("nop", { immediate: true }).then(() => order.push("immediate"));
+  void host.session.exec("nop").then(() => order.push("exec"));
+  await wait();
+  assert.deepEqual(order, ["immediate", "paste", "exec"]);
+});
+
+test("<s-ret> and <c-h> work where text is typed, unless a kakrc maps them", async () => {
+  await load();
+  const host = open("one");
+  await host.keys("Aab<c-h><s-ret>c<esc>");
+  assert.equal(host.text, "onea\nc");
+  await host.keys("%:exec dix<s-ret><esc>");
+  assert.equal(host.text, "x");
+  engine.dispose();
+  await load({ kakrc: true, userKakrc: "map global insert <c-h> H\nmap global insert <s-ret> R" });
+  const other = open("one");
+  await other.keys("i<c-h><s-ret><esc>");
+  assert.equal(other.text, "HRone");
 });
 
 test("the published types have nothing internal", async () => {
