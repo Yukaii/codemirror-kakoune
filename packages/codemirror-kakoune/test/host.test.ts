@@ -230,6 +230,15 @@ describe("input methods", () => {
     }
   });
 
+  it("do not cost the keys after them", async () => {
+    // jsdom looks like Safari to CodeMirror, which then ignores a key.
+    const view = createView("one two");
+    await step(view, compose);
+    press(view, "d");
+    press(view, "d");
+    expect(view.state.doc.toString()).toBe("e two");
+  });
+
   it("do not run the key they start with as a command", () => {
     const view = createView("one two");
     press(view, "w");

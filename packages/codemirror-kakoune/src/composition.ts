@@ -57,6 +57,24 @@ export function isComposedInput(tr: Transaction): boolean {
   return deletes && !insertsText;
 }
 
+/** When a composition was last refused. */
+const refusedAt = new WeakMap<EditorView, number>();
+
+/**
+ * In Safari, CodeMirror ignores a key that comes right after a composition,
+ * since it can be the one that ended it. That one has the key code 229; any
+ * other after a refused composition is a key of its own. CodeMirror does not
+ * ignore a `synthetic` event.
+ */
+function keepNextKeys(view: EditorView) {
+  if (!refusedAt.has(view)) {
+    view.dom.addEventListener("keydown", (event: KeyboardEvent & { synthetic?: boolean }) => {
+      if (Date.now() - refusedAt.get(view)! < 200 && !event.isComposing && event.keyCode !== 229) event.synthetic = true;
+    }, true);
+  }
+  refusedAt.set(view, Date.now());
+}
+
 /**
  * Ends a composition whose transactions are dropped; call it on its `input`
  * events. CodeMirror then puts the document's text back, which ends it in
@@ -64,5 +82,8 @@ export function isComposedInput(tr: Transaction): boolean {
  */
 export function endRefusedComposition(view: EditorView): void {
   // After CodeMirror read the change, which it does in a microtask as well.
-  queueMicrotask(() => view.contentDOM.dispatchEvent(new CompositionEvent("compositionend")));
+  queueMicrotask(() => {
+    keepNextKeys(view);
+    view.contentDOM.dispatchEvent(new CompositionEvent("compositionend"));
+  });
 }

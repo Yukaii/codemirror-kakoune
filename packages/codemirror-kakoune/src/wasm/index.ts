@@ -53,7 +53,7 @@ import {
   type KakouneSessionEvent,
   type KakouneUIMessage,
 } from "kakoune-wasm";
-import { compositionObserver, isComposedInput, refuseInput } from "../composition.js";
+import { compositionObserver, endRefusedComposition, isComposedInput, refuseInput } from "../composition.js";
 import type { KakouneHistory } from "../history.js";
 import { PromptInput } from "./prompt-input.js";
 import {
@@ -410,8 +410,6 @@ const kakounePlugin = ViewPlugin.fromClass(
     /** That selection was already deleted in Kakoune, which has yet to report it. */
     private taken = false;
     private hasHistory = false;
-    /** When a composition was last refused. */
-    private refusedAt = 0;
     /** Kakoune gets keys that are not the user's. */
     private leaving = false;
     /** Selections that came while an input method composes. */
@@ -428,7 +426,6 @@ const kakounePlugin = ViewPlugin.fromClass(
       const report = (busy: boolean) => queueMicrotask(() => {
         if (view.state.field(kakouneShellBusyField) !== busy) view.dispatch({ effects: setShellBusy.of(busy) });
       });
-      view.dom.addEventListener("keydown", this.keepKey, true);
       view.contentDOM.addEventListener("compositionend", this.composed);
       this.unsubscribe = engine.onShellBusy(report);
       if (engine.shellBusy) report(true);
@@ -629,24 +626,6 @@ const kakounePlugin = ViewPlugin.fromClass(
       if (this.held && this.session) this.onEvent(this.held);
     });
 
-    /** Called when a composition was undone, since the mode takes no text. */
-    refusedComposition() {
-      this.refusedAt = Date.now();
-      // The document's text was put back, which ends the composition without the
-      // event that CodeMirror waits for.
-      this.view.contentDOM.dispatchEvent(new CompositionEvent("compositionend"));
-    }
-
-    /**
-     * In Safari, CodeMirror ignores a key that comes right after a composition,
-     * since it can be the one that ended it. That one has the key code 229; any
-     * other after a refused composition is a key of its own. CodeMirror does not
-     * ignore a `synthetic` event.
-     */
-    private readonly keepKey = (event: KeyboardEvent & { synthetic?: boolean }) => {
-      if (Date.now() - this.refusedAt < 200 && !event.isComposing && event.keyCode !== 229) event.synthetic = true;
-    };
-
     /** Give Kakoune the document's text if it has another; returns whether it had. */
     async repair(): Promise<boolean> {
       const { view } = this;
@@ -846,7 +825,6 @@ const kakounePlugin = ViewPlugin.fromClass(
     destroy() {
       this.destroyed = true;
       this.unsubscribe();
-      this.view.dom.removeEventListener("keydown", this.keepKey, true);
       this.view.contentDOM.removeEventListener("compositionend", this.composed);
       this.promptInput.destroy();
       this.session?.close();
@@ -957,7 +935,7 @@ function handleInput(event: Event, view: EditorView): boolean {
   // Without text, the composition was cancelled, and nothing will be committed.
   if ((event as InputEvent).data) composedOutsideInsert.add(view);
   else composedOutsideInsert.delete(view);
-  queueMicrotask(() => view.plugin(kakounePlugin)?.refusedComposition());
+  endRefusedComposition(view);
   return false;
 }
 
