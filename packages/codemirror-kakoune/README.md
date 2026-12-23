@@ -140,7 +140,8 @@ new EditorView({
   outside Kakoune, so `u` undoes another person's edit if that came last: set `history` in a
   collaborative editor. `u`, `U`, `<c-k>` and `<c-j>` are mapped inside Kakoune, so `fu`, `"u`,
   prompts and insert mode are unaffected; `: kakoune-host undo<ret>` does the same in a kakrc
-  mapping. A `u` inside a kakrc mapping or `execute-keys` is still Kakoune's. With
+  mapping. A `u` inside a kakrc mapping or `execute-keys` is still Kakoune's,
+  and one in a macro runs when the macro is done. With
   CodeMirror's `history()`, each normal mode command is one step.
 - **`onCommand`** gets `{ name, force, args }`; `:wq` is a `write` and then a `quit`. Without it
   these commands show an error. Kakoune never leaves the editor's buffer (`ga` and `gf` too).
