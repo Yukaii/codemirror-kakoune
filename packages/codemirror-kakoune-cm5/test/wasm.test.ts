@@ -19,6 +19,8 @@ interface MockSession {
   select: jest.Mock;
   exec: jest.Mock;
   close: jest.Mock;
+  pendingEvents: KakouneSessionEvent[];
+  flush: jest.Mock;
   emit: (event: KakouneSessionEvent) => void;
 }
 
@@ -48,6 +50,8 @@ function createMockEngine() {
         close: jest.fn(() => {
           session.isClosed = true;
         }),
+        pendingEvents: [],
+        flush: jest.fn(() => session.pendingEvents.splice(0).forEach((event) => session.emit(event))),
         emit: (event) => {
           if (event.exit !== undefined) session.close();
           options.onEvent(event);
@@ -127,9 +131,9 @@ describe("kakouneWasm (CodeMirror 5)", () => {
     kakouneWasm(cm, { engine: mock as unknown as KakouneEngine });
     expect(mock.openCalls[0].onCommand!(quit)).toBe(false);
 
-    const onCommand = jest.fn();
+    const onCommand = jest.fn(() => true);
     const handle = kakouneWasm(cm, { engine: mock as unknown as KakouneEngine, onCommand });
-    expect(mock.openCalls[1].onCommand!(quit)).not.toBe(false);
+    expect(mock.openCalls[1].onCommand!(quit)).toBe(true);
     expect(onCommand).toHaveBeenCalledWith(quit, cm);
     handle.destroy();
   });
@@ -168,8 +172,24 @@ describe("kakouneWasm (CodeMirror 5)", () => {
     });
     input.dispatchEvent(beforeInput);
     expect(beforeInput.defaultPrevented).toBe(true);
-    expect(session.keys).toHaveBeenCalledWith("h", "i");
+    expect(session.keys).toHaveBeenCalledWith("hi");
 
+    handle.destroy();
+  });
+
+  it("puts an edit in the right place when Kakoune's last changes have yet to arrive", () => {
+    const mock = createMockEngine();
+    const cm = createEditor("one\ntwo\nend");
+    const handle = kakouneWasm(cm, { engine: mock as unknown as KakouneEngine });
+    const [session] = mock.sessions;
+    // Another editor of the engine gets its events first, and its host edits this one.
+    session.pendingEvents.push({ changes: [[0, 1, ""]], selections: { main: 0, ranges: [[0, 0, 0, 0]] } });
+    cm.operation(() => {
+      cm.replaceRange("+log", { line: 0, ch: 0 });
+      cm.replaceRange("E\n", { line: 2, ch: 0 }, { line: 2, ch: 1 });
+    });
+    expect(cm.getValue()).toBe("+logtwo\nE\nnd");
+    expect(session.replace.mock.calls).toEqual([[0, 0, 0, 0, "+log"], [1, 0, 1, 1, "E\n"]]);
     handle.destroy();
   });
 

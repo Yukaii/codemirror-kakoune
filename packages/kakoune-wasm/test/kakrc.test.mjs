@@ -73,7 +73,7 @@ test("the checked kakrc loads as the user kakrc", async () => {
   const { kakrc } = await checkKakrc("set-option global tabstop 3\nplug foo\nset-option global indentwidth 7\n");
   const engine = await KakouneEngine.load({ ...quiet, kakrc: true, userKakrc: kakrc });
   const session = engine.open({ text: "", onEvent: () => {} });
-  session.exec("echo -to-file /tmp/opts %opt{tabstop} %opt{indentwidth}");
+  await session.exec("echo -to-file /tmp/opts %opt{tabstop} %opt{indentwidth}");
   assert.equal(engine.module.FS.readFile("/tmp/opts", { encoding: "utf8" }), "3 7");
   engine.dispose();
 });

@@ -1,5 +1,6 @@
 // The host side of a session: undo, `:w` and friends (no C++ involved).
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import { afterEach, test } from "node:test";
 import { KakouneEngine } from "../dist/index.js";
 
@@ -90,7 +91,7 @@ test("sessions of one engine have their own undo", async () => {
 test("onCommand gets the commands that write, leave or replace the buffer", async () => {
   await load();
   const calls = [];
-  const host = open("one", { onCommand: (c) => void calls.push([c.name, c.force, ...c.args]) });
+  const host = open("one", { onCommand: (c) => !!calls.push([c.name, c.force, ...c.args]) });
   for (const command of ["w", "write! 'it''s a file.md'", "w -force x", "wq", "q!", "kill", "e other.md", "b *debug*", "bn", "db", "waq"])
     await host.keys(`:${command}<ret>`);
   assert.deepEqual(calls, [
@@ -136,7 +137,7 @@ test("with onCommand, a session goes back to its buffer", async () => {
 test("aliases to the commands reach onCommand too, wherever they are defined", async () => {
   await load({ config: "alias global W write; alias global bd delete-buffer; alias global Q quit; alias global o edit; alias global bb buffer" });
   const calls = [];
-  const host = open("one", { onCommand: (c) => void calls.push([c.name, c.force, ...c.args]) });
+  const host = open("one", { onCommand: (c) => !!calls.push([c.name, c.force, ...c.args]) });
   const other = open("theirs", { onCommand: () => false });
   for (const command of ["W a.md", "bd", "Q", "o other.md", "bb other.md", "alias global x delete-buffer", "x", "alias window y rename-buffer", "y z",
     "evaluate-commands %{ evaluate-commands -draft quit }"])
@@ -154,7 +155,7 @@ test("aliases to the commands reach onCommand too, wherever they are defined", a
 test("a session ends when its buffer is deleted or its client quits, and the engine goes on", async () => {
   await load({ config: "alias global bd delete-buffer!; alias global Q quit!" });
   const calls = [];
-  const onCommand = (c) => void calls.push([c.name, c.force]);
+  const onCommand = (c) => !!calls.push([c.name, c.force]);
   const other = open("theirs", { name: "other.md", onCommand });
   for (const command of ["bd", "Q"]) {
     const host = open("one", { onCommand });
@@ -182,7 +183,7 @@ test("a session ends when its buffer is deleted or its client quits, and the eng
 test("kill does not stop the engine, from any buffer", async () => {
   await load();
   const calls = [];
-  const host = open("one", { onCommand: (c) => void calls.push(c.name) });
+  const host = open("one", { onCommand: (c) => !!calls.push(c.name) });
   await host.keys(":evaluate-commands -buffer *debug* %{ kill }<ret>");
   await host.keys(":evaluate-commands -buffer *debug* %{ kill! }<ret>");
   await host.keys(":evaluate-commands -draft %{ kill }<ret>");
@@ -194,7 +195,7 @@ test("kill does not stop the engine, from any buffer", async () => {
 test("a session keeps its commands, undo and buffer when its client is renamed", async () => {
   await load();
   const calls = [];
-  const host = open("one", { onCommand: (c) => void calls.push(c.name), onUndo: (kind) => void calls.push(kind) });
+  const host = open("one", { onCommand: (c) => !!calls.push(c.name), onUndo: (kind) => void calls.push(kind) });
   const other = open("theirs", { name: "other.md", onCommand: () => false });
   await host.keys(":rename-client foo<ret>");
   await host.keys("u");
@@ -220,8 +221,8 @@ test("any buffer name works", async () => {
 test("commands run for all buffers reach their sessions", async () => {
   await load();
   const calls = [];
-  const a = open("a", { name: "a.md", onCommand: (c) => void calls.push(["a", c.name]) });
-  open("b", { name: "b.md", onCommand: (c) => void calls.push(["b", c.name]) });
+  const a = open("a", { name: "a.md", onCommand: (c) => !!calls.push(["a", c.name]) });
+  open("b", { name: "b.md", onCommand: (c) => !!calls.push(["b", c.name]) });
   await a.keys(":evaluate-commands -buffer * w<ret>");
   assert.deepEqual(calls, [["a", "write"], ["b", "write"]]);
 });
@@ -244,13 +245,13 @@ test("onCommand may be asynchronous", async () => {
   const host = open("one", {
     onCommand(c) {
       calls.push(c.name);
-      if (c.name === "write") return new Promise((resolve, reject) => saves.push({ resolve, reject }));
+      return c.name !== "write" || new Promise((resolve, reject) => saves.push({ resolve, reject }));
     },
   });
   await host.keys(":wq<ret>");
   await host.keys(":db<ret>");
   assert.deepEqual(calls, ["write"], "waits for the save");
-  saves[0].resolve();
+  saves[0].resolve(true);
   await wait();
   assert.deepEqual(calls, ["write", "quit", "delete-buffer"]);
 
@@ -388,4 +389,103 @@ test("text() is the text of the buffer", async () => {
   assert.equal(await open("", { name: "empty" }).session.text(), "");
   host.session.close();
   await assert.rejects(host.session.text(), /closed/);
+});
+
+test("only true counts as an answer to a command", async () => {
+  await load();
+  const calls = [];
+  const host = open("one", { onCommand: (c) => void calls.push(c.name) });
+  await host.keys(":q<ret>");
+  assert.match(host.status, /':q' is not available in this editor/);
+  await host.keys(":wq<ret>");
+  const saved = open("two", { name: "two.md", onCommand: async (c) => void calls.push(c.name) });
+  await saved.keys(":wq<ret>");
+  assert.match(saved.status, /':wq' is not available/);
+  assert.deepEqual(calls, ["quit", "write", "write"]);
+});
+
+test("onUndo can be set and removed later", async () => {
+  await load();
+  const calls = [];
+  const host = open("one two");
+  await host.keys("d");
+  host.session.setOnUndo((kind) => void calls.push(kind));
+  await host.keys("u");
+  host.session.setOnUndo((kind) => void calls.push(`new ${kind}`));
+  await host.keys("U");
+  assert.equal(host.text, "ne two");
+  host.session.setOnUndo();
+  await host.keys("u");
+  assert.equal(host.text, "one two");
+  assert.deepEqual(calls, ["undo", "new redo"]);
+});
+
+test("text() may be called again before it is done, and rejects once the session is closed", async () => {
+  await load();
+  const host = open("one");
+  const { session } = host;
+  void session.keys("x");
+  assert.deepEqual(await Promise.all([session.text(), session.text()]), ["one", "one"]);
+  void session.keys("iZ<esc>");
+  assert.equal(await session.text(), "Zone");
+  assert.equal(host.text, "Zone"); // the host has got the events by then
+  const late = assert.rejects(session.text(), /closed/);
+  session.close();
+  await late;
+  const other = open("other", { name: "other" });
+  const disposed = assert.rejects(other.session.text(), /closed/);
+  engine.dispose();
+  await disposed;
+});
+
+test("a command runs after the keys before it, and before the host's next edit", async () => {
+  await load();
+  const host = open("one\ntwo");
+  await wait();
+  void host.session.keys("iX<esc>");
+  void host.session.exec("execute-keys ggd");
+  void host.session.keys("iY<esc>");
+  host.lines[1] = "2wo\n"; // made to the text that the host has
+  void host.session.replace(1, 0, 1, 1, "2");
+  await wait();
+  assert.equal(await host.session.text(), host.text);
+  assert.equal(host.text, "Yone\n2wo");
+});
+
+test("a host can get its events before it edits in response to those of another session", async () => {
+  await load();
+  const b = open("one\ntwo", { name: "b" });
+  const pending = [];
+  const a = engine.open({
+    text: "aaa",
+    onEvent(e) {
+      if (!e.changes) return;
+      pending.push(b.session.pendingEvents.map(({ changes }) => changes).filter(Boolean));
+      b.session.flush();
+      pending.push(b.session.pendingEvents);
+      b.lines[0] = `+${b.lines[0]}`;
+      void b.session.replace(0, 0, 0, 0, "+");
+    },
+  });
+  // The last session gets its events last.
+  const order = [];
+  await a.exec("evaluate-commands -buffer * %{ try %{ execute-keys ggxd } }");
+  await wait();
+  order.push(...pending);
+  assert.deepEqual(order.at(-1), []);
+  assert.equal(b.text, "+two");
+  assert.equal(await b.session.text(), b.text);
+});
+
+test("a session that can't be opened is an error", async () => {
+  await load();
+  engine.module._kak_bridge_open = () => -1;
+  assert.throws(() => open("one"), /could not open/);
+  engine.dispose();
+  assert.throws(() => open("one"), /disposed/);
+});
+
+test("the published types have nothing internal", async () => {
+  const types = await readFile(new URL("../dist/engine.d.ts", import.meta.url), "utf8");
+  assert.doesNotMatch(types, /@internal|closeNow|handleHostMessage|scheduleTick/);
 });

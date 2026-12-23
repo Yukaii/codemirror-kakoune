@@ -59,6 +59,46 @@ describe("lineChangesToSpecs", () => {
     ]);
   });
 
+  it("changes only the words or characters that differ", () => {
+    const parts = (text: string, next: string) =>
+      lineChangesToSpecs(doc(text), [[0, text.split("\n").length, `${next}\n`]]).map(({ from, to, insert }) => [text.slice(from, to), insert]);
+    // `~`: each character keeps its place.
+    expect(parts("one 1234 two", "ONE 1234 TWO")).toEqual([["one", "ONE"], ["two", "TWO"]]);
+    expect(parts("a 1 b\n\nc.d", "A 1 B\n\nC.D")).toEqual([["a", "A"], ["b", "B"], ["c", "C"], ["d", "D"]]);
+    expect(parts("a😀b😁c", "x😀x🈀x")).toEqual([["a", "x"], ["b😁c", "x🈀x"]]);
+    // The same length by chance.
+    expect(parts("one two three four", "wo three four five")).toEqual([["one t", ""], ["", " five"]]);
+    // Short words in between.
+    expect(parts("foo a bar", "first a second")).toEqual([["oo", "irst"], ["bar", "second"]]);
+    // Lines stay apart, even if nothing in them is the same.
+    const rows = (row: string) => Array.from({ length: 3 }, () => row.repeat(50)).join("\n");
+    expect(parts(rows("ab"), rows("xyz")).length).toBe(3);
+  });
+
+  it("takes little time for many or long lines", () => {
+    const words = (length: number) => "lorem ipsum, dolor sit-amet ".repeat(length / 28 + 1).slice(0, length);
+    for (const length of [80, 1000, 200_000]) {
+      const text = Array.from({ length: 200_000 / length }, () => words(length)).join("\n");
+      const count = text.split("\n").length;
+      const nexts = [
+        text.toUpperCase(),
+        text.replace(/\w+/g, "X"),
+        [...text].reverse().join(""),
+        text.replace(/(.)./g, "$1"),
+        `${text.replace(/[a-y]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) + 1))}!`,
+      ];
+      for (const next of nexts) {
+        const start = process.cpuUsage();
+        const specs = lineChangesToSpecs(doc(text), [[0, count, `${next}\n`]]);
+        expect(process.cpuUsage(start).user / 1000).toBeLessThan(2000);
+        expect(ChangeSet.of(specs, text.length).apply(doc(text)).toString() === next).toBe(true);
+      }
+    }
+    // More changes than fit on the stack as arguments.
+    const many = "a b ".repeat(200_000);
+    expect(apply(many, [[0, 1, `${many.toUpperCase()}\n`]]) === many.toUpperCase()).toBe(true);
+  });
+
   it("never splits a surrogate pair", () => {
     const pairs = ["😀", "😁", "🈀", "a", "b", "\n"];
     let seed = 3;

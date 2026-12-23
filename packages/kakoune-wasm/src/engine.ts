@@ -19,6 +19,7 @@ import {
   quoteKakoune,
   sessionScript,
   showBuffer,
+  undoScript,
   type HostMessage,
   type KakouneHostCommand,
 } from "./host.js";
@@ -91,10 +92,11 @@ export interface SessionOptions {
   onEvent: (event: KakouneSessionEvent) => void;
   /**
    * Gets the commands that would write, leave or replace the buffer (`:w`,
-   * `:q`, `:e`, `:b`...), which then do nothing in Kakoune. Return false for
-   * one the host does not support: Kakoune shows an error, and does not run the
-   * rest of the command line. It may return a Promise, e.g. of a save; the
-   * commands after it then wait. The session also stays on its buffer when
+   * `:q`, `:e`, `:b`...), which then do nothing in Kakoune. Return true for one
+   * that the host has done. For anything else Kakoune shows an error, and does
+   * not run the rest of the command line, so that a command the host does not
+   * know is never ignored in silence. It may return a Promise, e.g. of a save;
+   * the commands after it then wait. The session also stays on its buffer when
    * something else (`ga`, a script) displays another.
    *
    * It does not matter how the commands are reached, e.g. through an alias in a
@@ -107,15 +109,21 @@ export interface SessionOptions {
    * session of the engine has it, though: after that, they are errors in a
    * session without it (and `:q` still ends the session).
    */
-  onCommand?: (command: KakouneHostCommand) => boolean | void | Promise<boolean | void>;
+  onCommand?: (command: KakouneHostCommand) => boolean | Promise<boolean>;
   /**
    * The host owns undo: normal mode `u`, `U`, `<c-k>` and `<c-j>` call this
    * instead of using Kakoune's undo tree. Return false when there was nothing
    * to undo or redo. A kakrc can map other keys to
    * `: kakoune-host undo<ret>` and `: kakoune-host redo<ret>`. A kakrc's own
-   * mappings of these four keys have no effect.
+   * mappings of these four keys have no effect. See also
+   * {@link KakouneSession.setOnUndo}.
    */
   onUndo?: (kind: "undo" | "redo") => boolean | void;
+  /**
+   * The session could not be opened, and is closed. Only for the shell build,
+   * which opens it later; otherwise `open` throws the error.
+   */
+  onError?: (error: unknown) => void;
 }
 
 type MaybePromise<T> = T | Promise<T>;
@@ -167,11 +175,11 @@ export class KakouneEngine {
   private hostMessages: Array<[KakouneSession, HostMessage]> = [];
   private ticks = 0;
   /**
-   * Pasted text, and the keys after it. Kakoune applies a paste at once, unlike
-   * keys, but the keys before it come first, and the host has to know of its
-   * changes before it makes others.
+   * Pasted text and commands, and the keys after them. Kakoune applies these at
+   * once, unlike keys, but the keys before them come first, and the host has to
+   * know of their changes before it makes others.
    */
-  private readonly inputs: Array<(mod: KakouneModule) => MaybePromise<unknown>> = [];
+  private readonly inputs: Array<{ run: (mod: KakouneModule) => MaybePromise<unknown>; cancel: () => void }> = [];
   /** @internal For the characters that Kakoune can't hold. */
   readonly characters = new CharacterTable();
   /** `COMMANDS_SCRIPT` was run. */
@@ -212,6 +220,7 @@ export class KakouneEngine {
 
   /** Open a new session (Kakoune client + buffer). */
   open(options: SessionOptions): KakouneSession {
+    if (this.disposed) throw new Error("The Kakoune engine was disposed");
     const session = new KakouneSession(this, options);
     let setup = sessionScript({ commands: !!options.onCommand, undo: !!options.onUndo });
     if (options.onCommand && !this.commandsReplaced) {
@@ -235,7 +244,7 @@ export class KakouneEngine {
       if (id < 0) throw new Error("Kakoune could not open a session");
       this.scheduleTick();
     };
-    if (opened instanceof Promise) void opened.then(done);
+    if (opened instanceof Promise) opened.then(done).catch((e: unknown) => session.failed(e));
     else done(opened);
     return session;
   }
@@ -263,6 +272,7 @@ export class KakouneEngine {
     for (const session of [...this.sessions.values()]) session.close();
     const stop = () => {
       this.disposed = true;
+      for (const input of this.inputs.splice(0)) input.cancel();
       clearTimeout(this.timer);
     };
     if (this.tail) void this.tail.then(stop);
@@ -298,8 +308,9 @@ export class KakouneEngine {
    */
   input(fn: (mod: KakouneModule) => MaybePromise<unknown>, queue: boolean): MaybePromise<unknown> {
     if (!queue && !this.inputs.length) return this.run(fn);
+    if (this.disposed) return undefined;
     return new Promise((resolve, reject) => {
-      this.inputs.push((m) => {
+      const run = (m: KakouneModule) => {
         try {
           const done = fn(m);
           if (done instanceof Promise) done.then(resolve, reject);
@@ -308,12 +319,25 @@ export class KakouneEngine {
         } catch (e) {
           reject(e);
         }
-      });
+      };
+      this.inputs.push({ run, cancel: () => resolve(undefined) });
     });
   }
 
+  /** @internal The events that `session` has yet to get. */
+  pendingEvents(session: KakouneSession): KakouneSessionEvent[] {
+    return this.events.filter(([to]) => to === session).map(([, event]) => event);
+  }
+
+  /** @internal Deliver them now. */
+  flush(session: KakouneSession) {
+    const events = this.pendingEvents(session);
+    this.events = this.events.filter(([to]) => to !== session);
+    for (const event of events) this.deliver(session, event);
+  }
+
   /**
-   * Run Kakoune's main loop soon. Batched in a microtask so that events are
+   * @internal Run Kakoune's main loop soon. Batched in a microtask so that events are
    * never delivered re-entrantly (e.g. inside a CodeMirror update).
    */
   scheduleTick() {
@@ -359,14 +383,16 @@ export class KakouneEngine {
   }
 
   private deliverEvents = () => {
-    for (let next; (next = this.events.shift()); ) {
-      try {
-        next[0].dispatch(next[1]);
-      } catch (e) {
-        report(e);
-      }
-    }
+    for (let next; (next = this.events.shift()); ) this.deliver(...next);
   };
+
+  private deliver(session: KakouneSession, event: KakouneSessionEvent) {
+    try {
+      session.dispatch(event);
+    } catch (e) {
+      report(e);
+    }
+  }
 
   private track(promise: Promise<unknown>) {
     const tail = promise.then(() => {}, report);
@@ -402,7 +428,7 @@ export class KakouneEngine {
       const tick = ++this.ticks;
       for (const [session, message] of this.hostMessages.splice(0)) session.handleHostMessage(message, tick);
       const following = this.inputs.shift();
-      if (following) this.step(following);
+      if (following) this.step(following.run);
     };
     const next = this.run((m) => then(input?.(m), () => {
       for (const session of this.sessions.values()) session.startTick();
@@ -415,6 +441,7 @@ export class KakouneEngine {
 
 export class KakouneSession {
   private closed = false;
+  private readonly options: SessionOptions;
   /** Kakoune's id for this session; -1 until its open call is done (shell build). */
   id = -1;
   /** @internal The name Kakoune gave the buffer. */
@@ -428,7 +455,9 @@ export class KakouneSession {
   private refusedTick = 0;
 
   /** @internal */
-  constructor(private readonly engine: KakouneEngine, private readonly options: SessionOptions) {}
+  constructor(private readonly engine: KakouneEngine, options: SessionOptions) {
+    this.options = { ...options };
+  }
 
   /** @internal */
   dispatch(event: KakouneSessionEvent) {
@@ -439,6 +468,12 @@ export class KakouneSession {
     }
     if (this.wasActed && !event.ui && event.exit === undefined) event.input = true;
     this.options.onEvent(event);
+  }
+
+  /** @internal The open call failed. */
+  failed(error: unknown) {
+    this.closed = true;
+    (this.options.onError ?? report)(error);
   }
 
   /** @internal */
@@ -488,7 +523,7 @@ export class KakouneSession {
     };
     try {
       const answer = this.options.onCommand?.(command);
-      return answer instanceof Promise ? answer.then((ok) => ok !== false).catch(failed) : answer !== false;
+      return answer instanceof Promise ? answer.then((ok) => ok === true).catch(failed) : answer === true;
     } catch (e) {
       return failed(e);
     }
@@ -522,9 +557,25 @@ export class KakouneSession {
       this.acted = true;
       return fn(mod);
     };
-    const result = !input ? this.engine.run(fn) : input === "command" ? this.engine.run(act) : this.engine.input(act, input === "paste");
+    const result = !input ? this.engine.run(fn) : this.engine.input(act, input !== "keys");
     this.engine.scheduleTick();
     return Promise.resolve(result).then(() => {});
+  }
+
+  /**
+   * Events that Kakoune has sent and `onEvent` has yet to get, while other
+   * sessions get theirs. Until then Kakoune's text is ahead of the host's by
+   * their changes, so an edit that the host makes at that time (in response to
+   * the event of another session) must be rebased over them before `replace`,
+   * and they over the edit. Or `flush()` first, if the host can.
+   */
+  get pendingEvents(): readonly KakouneSessionEvent[] {
+    return this.engine.pendingEvents(this);
+  }
+
+  /** Get `pendingEvents` now. */
+  flush() {
+    this.engine.flush(this);
   }
 
   /** Send keys in Kakoune notation: "x", "<a-s>", "<c-r>", "<lt>", "<ret>"... */
@@ -554,7 +605,10 @@ export class KakouneSession {
     return this.call((m) => m._kak_bridge_resize(this.id, rows, cols));
   }
 
-  /** Apply an edit the host already made to its own document (end exclusive). */
+  /**
+   * Apply an edit the host already made to its own document (end exclusive).
+   * See `pendingEvents` for one made while another session gets its events.
+   */
   replace(fromLine: number, fromCol: number, toLine: number, toCol: number, text: string): Promise<void> {
     return this.call((m) => withCStrings(m, [this.encode(text)], (p) => m._kak_bridge_replace(this.id, fromLine, fromCol, toLine, toCol, p)));
   }
@@ -572,18 +626,31 @@ export class KakouneSession {
     });
   }
 
-  /** Execute Kakoune commands in this session's context. Resolves once they ran. */
+  /**
+   * Execute Kakoune commands in this session's context, after the keys sent
+   * before them. Resolves once they ran.
+   */
   exec(command: string): Promise<void> {
-    return this.run(command, "command");
+    return this.call((m) => this.run(m, command), "command");
   }
 
-  /** @internal Like `exec`, for a command that is not the user's: see `input` of the events. */
+  /**
+   * Like `exec`, for the host's own settings, such as `set-option buffer ...`:
+   * it runs at once, before keys that wait, and does not count as `input` of the
+   * events. It must not change the text.
+   */
   configure(command: string): Promise<void> {
-    return this.run(command);
+    return this.call((m) => this.run(m, command));
   }
 
-  private run(command: string, input?: "command") {
-    return this.call((m) => withCStrings(m, [this.encode(command)], (p) => m._kak_bridge_exec(this.id, p)), input);
+  /** Set, replace or remove (with no argument) `onUndo`. */
+  setOnUndo(onUndo?: SessionOptions["onUndo"]) {
+    if (!onUndo !== !this.options.onUndo) void this.configure(undoScript(!!onUndo));
+    this.options.onUndo = onUndo;
+  }
+
+  private run(m: KakouneModule, command: string) {
+    return withCStrings(m, [this.encode(command)], (p) => m._kak_bridge_exec(this.id, p) as MaybePromise<void>);
   }
 
   private encode(text: string) {
@@ -592,19 +659,28 @@ export class KakouneSession {
 
   /**
    * The text of the buffer as Kakoune has it, without its final line break: to
-   * check that it is still the host's. It is that of the last event, unless
-   * more input came in since.
+   * check that it is still the host's. It is that of the last event before this
+   * resolves. Rejects if the session is closed by then.
    */
   async text(): Promise<string> {
     const { FS } = this.engine.module;
     const file = `/tmp/kakoune-text-${this.id}`;
-    await this.call(() => {}); // what is waiting comes first
-    if (this.closed) throw new Error("The Kakoune session is closed");
-    await this.configure(`evaluate-commands -draft -no-hooks %{ execute-keys '%'; echo -quoting raw -to-file ${file} -- %val{selection} }`);
-    // Not as "utf8", which drops a byte order mark.
-    const text = new TextDecoder("utf-8", { ignoreBOM: true }).decode(FS.readFile(file));
-    FS.unlink(file);
-    return this.engine.characters.decode(text.slice(0, -1));
+    // As one call, so that others don't use the file at the same time.
+    const read = (m: KakouneModule) => {
+      if (this.closed) return undefined;
+      const written = this.run(m, `evaluate-commands -draft -no-hooks %{ execute-keys '%'; echo -quoting raw -to-file ${file} -- %val{selection} }`);
+      return then(written, () => {
+        // Not as "utf8", which drops a byte order mark.
+        const text = new TextDecoder("utf-8", { ignoreBOM: true }).decode(FS.readFile(file));
+        FS.unlink(file);
+        return this.engine.characters.decode(text.slice(0, -1));
+      });
+    };
+    const text = this.closed ? undefined : this.engine.input(read, true);
+    this.engine.scheduleTick();
+    const result = (await text) as string | undefined;
+    if (result === undefined) throw new Error("The Kakoune session is closed");
+    return result;
   }
 
   close() {

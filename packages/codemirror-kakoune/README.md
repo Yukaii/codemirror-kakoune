@@ -127,8 +127,12 @@ new EditorView({
       // `u` and `U` use your history. Any `(view) => boolean` will do, such as
       // the undo of a collaborative editor.
       history: { undo, redo },
-      // `:w`, `:q`, `:e`, `:b`... are yours. Return false for "not available".
-      onCommand: ({ name, args }, view) => name === "write" && save(view.state.doc.toString(), args[0]),
+      // `:w`, `:q`, `:e`, `:b`... are yours. Return true for what you have done.
+      onCommand: async ({ name, args }, view) => {
+        if (name !== "write") return false; // Kakoune shows an error
+        await save(view.state.doc.toString(), args[0]);
+        return true;
+      },
       // No selections or cursors from Kakoune's side: CodeMirror's are visible.
       drawSelection: false,
     }),
@@ -147,13 +151,14 @@ new EditorView({
   no effect.
 
   With CodeMirror's `history()`, each normal mode command and each insertion is one step, however
-  long it takes. An insertion with cursor movements in it (`iab<right>cd<esc>`) is only one with
+  long it takes; what an input method composes is a part of the insertion. An insertion with cursor movements in it (`iab<right>cd<esc>`) is only one with
   `history({ joinToEvent: joinKakouneInsertion })`, since CodeMirror otherwise starts a new step
   for a change that doesn't touch the last one. If you have a `joinToEvent` already, return
   `joinKakouneInsertion(tr, isAdjacent) || yours(tr, isAdjacent)`.
-- **`onCommand`** gets `{ name, force, args }`; `:wq` is a `write` and then a `quit`, unless the
-  write was refused. It may return a Promise, which `:wq` waits for: resolve it to false, or let it
-  reject, if the save failed. Without `onCommand` these commands show an error. It also gets the
+- **`onCommand`** gets `{ name, force, args }`; `:wq` is a `write` and then a `quit`, if the write
+  was done. Return true for a command that you have done, or a Promise of it, which `:wq` waits
+  for. Anything else, also undefined or a Promise that rejects, shows an error, as for all of these
+  commands without `onCommand`: none is ignored in silence. It also gets the
   aliases in a user's kakrc, but for those to a name with a `!`
   ([details](../kakoune-wasm/README.md#embedding)). Kakoune never leaves the editor's buffer
   (`ga` and `gf` too).
@@ -172,9 +177,17 @@ and typing or pasting replaces it. To type for the user, dispatch a transaction,
 `kakouneSession(view).keys()` goes to Kakoune as it is. The editor scrolls to the cursor for the
 user's own input only, not for an edit that someone else made.
 
-`await checkKakouneText(view)` compares Kakoune's text with the document's. They should never
-differ; if they do, it corrects Kakoune's and resolves to false, for you to log. It reads the whole
-text, so call it now and then, such as when the editor is idle.
+To change these options later, put `kakouneWasm({ ... })` in a `Compartment` and reconfigure that:
+Kakoune keeps its state. Only `engine`, `bufferName`, `statusParent` and whether there is a
+`renderStatus` need a new start (reconfigure to `[]` first).
+
+`await repairKakouneText(view)` makes Kakoune's text the document's again, if they differ, which they
+never should. It resolves to true if it had to, for you to log. It reads the whole text, so call it
+now and then, such as when the editor is idle. A character that Kakoune can't hold
+([details](../kakoune-wasm/README.md#embedding)) is no difference.
+
+If Kakoune can't be started for an editor, `EditorView.exceptionSink` gets the error, and the editor
+works without Kakoune's keys.
 
 ### Key handlers of your own
 
@@ -186,6 +199,27 @@ kakouneWasm({
   engine,
   onKey: (event, view) =>
     event.key === "Enter" && view.state.field(kakouneModeField) === "insert" && continueList(view),
+});
+```
+
+Kakoune takes most keys before your key bindings and those of other extensions. To let these
+have some, run them from `onKey`:
+
+```ts
+import { completionStatus } from "@codemirror/autocomplete";
+import { runScopeHandlers } from "@codemirror/view";
+
+kakouneWasm({
+  engine,
+  onKey: (event, view) => {
+    if (view.state.field(kakouneModeField) !== "insert") return false;
+    // Your bindings for Shift-Enter and Backspace, and for Ctrl-n and Ctrl-p in a completion menu.
+    const isTheirs = completionStatus(view.state) === "active"
+      ? event.ctrlKey || ["ArrowUp", "ArrowDown", "Enter", "Tab", "Escape"].includes(event.key)
+      : event.key === "Backspace" || (event.key === "Enter" && event.shiftKey);
+    // False if nothing is bound to the key; Kakoune gets it then.
+    return isTheirs && runScopeHandlers(view, event, "editor");
+  },
 });
 ```
 

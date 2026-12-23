@@ -25,6 +25,8 @@ export interface PromptInputHandlers {
 export class PromptInput {
   private readonly field: HTMLTextAreaElement;
   private readonly focusEvents = ["focus", "blur", "focusin", "focusout"] as const;
+  /** A prompt is open. */
+  private open = false;
 
   constructor(private readonly view: EditorView, private readonly on: PromptInputHandlers) {
     const field = (this.field = view.dom.ownerDocument.createElement("textarea"));
@@ -70,13 +72,17 @@ export class PromptInput {
   private readonly hideFocusChange = (event: FocusEvent) => {
     const own: unknown[] = [this.field, this.view.contentDOM];
     if (own.includes(event.target) && own.includes(event.relatedTarget)) event.stopImmediatePropagation();
+    // Coming back to an editor with an open prompt, or a click on its text. On
+    // the last event of the focus: moving it on sooner would leave that out.
+    if (event.type === "focusin" && event.target === this.view.contentDOM && this.open) this.field.focus({ preventScroll: true });
   };
 
   /** Follows Kakoune's mode; takes the focus from the editor only, and gives it back. */
   setMode(mode: string) {
     // `<c-r>` in a prompt waits for a key ("next-key[...]"), and then the prompt goes on.
     if (mode.startsWith("next-key")) return;
-    if (mode === "prompt") {
+    this.open = mode === "prompt";
+    if (this.open) {
       this.field.removeAttribute("aria-hidden");
       if (this.view.hasFocus) this.field.focus({ preventScroll: true });
     } else {
@@ -86,7 +92,9 @@ export class PromptInput {
   }
 
   private leave() {
-    if (this.hasFocus) this.view.contentDOM.focus({ preventScroll: true });
+    // Not `contentDOM.focus()`: Chrome then puts the caret at the start of the
+    // text, which CodeMirror would take for a selection of the user's.
+    if (this.hasFocus) this.view.focus();
   }
 
   /** Show the text being composed after the prompt's text. */
@@ -100,7 +108,15 @@ export class PromptInput {
   }
 
   destroy() {
-    this.leave();
+    this.open = false;
+    if (this.hasFocus) {
+      const { contentDOM } = this.view;
+      contentDOM.focus({ preventScroll: true });
+      // The view may be in the middle of an update; see `leave`.
+      queueMicrotask(() => {
+        if (this.view.root.activeElement === contentDOM) this.view.focus();
+      });
+    }
     for (const type of this.focusEvents) this.view.dom.removeEventListener(type, this.hideFocusChange, true);
     delete (this.view as { hasFocus?: boolean }).hasFocus;
     this.field.remove();

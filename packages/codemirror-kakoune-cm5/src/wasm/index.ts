@@ -68,11 +68,12 @@ export interface KakouneWasmCm5Options {
   renderStatus?: (status: KakouneStatus, cm: CodeMirror.Editor) => void;
   /**
    * Handles `:w`, `:q`, `:e`, `:b` and the like, which never do anything by
-   * themselves: the editor always shows the same document. Return false for a
-   * command you do not support, to show an error; so do all without `onCommand`.
+   * themselves: the editor always shows the same document. Return true for a
+   * command that you have done. For anything else an error is shown, as for all
+   * of them without `onCommand`, so that no command is ignored in silence.
    * It may return a Promise: `:wq` only calls it with "quit" once "write" is done.
    */
-  onCommand?: (command: KakouneHostCommand, cm: CodeMirror.Editor) => boolean | void | Promise<boolean | void>;
+  onCommand?: (command: KakouneHostCommand, cm: CodeMirror.Editor) => boolean | Promise<boolean>;
   /** Receives every UI message (draw_status, menu_show, info_show...). */
   onUIMessage?: (message: KakouneUIMessage, cm: CodeMirror.Editor) => void;
   /** Called when Kakoune's input mode changes ("normal", "insert", "prompt"...). */
@@ -416,7 +417,7 @@ export function kakouneWasm(cm: CodeMirror.Editor, options: KakouneWasmCm5Option
     const input = event as InputEvent;
     if (!s || input.isComposing) return;
     if (input.inputType === "insertText" && input.data) {
-      void s.keys(...[...input.data].map(charKey));
+      void s.keys([...input.data].map(charKey).join(""));
     } else if (input.inputType === "deleteContentBackward") {
       void s.keys("<backspace>");
     } else if (input.inputType === "insertParagraph" || input.inputType === "insertLineBreak") {
@@ -444,6 +445,10 @@ export function kakouneWasm(cm: CodeMirror.Editor, options: KakouneWasmCm5Option
   const onChanges = (_instance: CodeMirror.Editor, changes: CodeMirror.EditorChange[]) => {
     const s = activeSession();
     if (syncing || !s) return;
+    if (s.pendingEvents.some((e) => e.changes) && changes.every((change) => change.origin !== KAKOUNE_SYNC_ORIGIN)) {
+      catchUp(s, changes);
+      return;
+    }
     let forwarded = false;
     for (const change of changes) {
       if (change.origin === KAKOUNE_SYNC_ORIGIN) continue;
@@ -458,6 +463,39 @@ export function kakouneWasm(cm: CodeMirror.Editor, options: KakouneWasmCm5Option
     }
     if (forwarded) lastMirroredSig = null;
   };
+
+  /**
+   * Makes edits again that were made before Kakoune's last changes got here,
+   * while another editor of the engine got its events: Kakoune's text is ahead
+   * of the one that their positions are for.
+   */
+  function catchUp(s: KakouneSession, changes: CodeMirror.EditorChange[]) {
+    const doc = cm.getDoc();
+    const places: Array<Record<"from" | "to", CodeMirror.TextMarker<CodeMirror.Position>>> = [];
+    cm.operation(() => {
+      syncing = true;
+      for (const { from, text, removed } of [...changes].reverse()) {
+        const end = { line: from.line + text.length - 1, ch: text[text.length - 1].length + (text.length === 1 ? from.ch : 0) };
+        const last = removed![removed!.length - 1];
+        doc.replaceRange(removed!.join("\n"), from, end, KAKOUNE_SYNC_ORIGIN);
+        const to = { line: from.line + removed!.length - 1, ch: last.length + (removed!.length === 1 ? from.ch : 0) };
+        places.unshift({ from: doc.setBookmark(from), to: doc.setBookmark(to) });
+      }
+      s.flush();
+      syncing = false;
+    });
+    // On its own: the first operation may scroll to a line that this deletes.
+    cm.operation(() => {
+      changes.forEach(({ text, origin }, i) => {
+        const { from, to } = places[i];
+        // What Kakoune deleted meanwhile may have taken the place with it.
+        const start = from.find() ?? to.find() ?? { line: 0, ch: 0 };
+        doc.replaceRange(text.join("\n"), start, to.find() ?? start, origin);
+        from.clear();
+        to.clear();
+      });
+    });
+  }
 
   const onBeforeSelectionChange = (_instance: CodeMirror.Editor, obj: CodeMirror.EditorSelectionChange) => {
     if (syncing || obj.origin === KAKOUNE_SYNC_ORIGIN) return;

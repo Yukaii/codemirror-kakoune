@@ -78,8 +78,9 @@ const handle = kakouneWasm(editor, { engine });
   are forwarded to Kakoune, so the two stay in sync.
 - `kakouneSession(editor)?.exec("set-option global indentwidth 2")` runs Kakoune commands;
   `KakouneEngine.load({ config, kakrc, userKakrc })` configures the server.
-- `:w`, `:q`, `:e`, `:b` and the like show an error, unless you handle them:
-  `kakouneWasm(editor, { engine, onCommand: ({ name, args }) => name === "write" && save(args[0]) })`.
+- `:w`, `:q`, `:e`, `:b` and the like show an error, unless you handle them and return true, or a
+  Promise of it: `onCommand: ({ name, args }) => name === "write" && save(args[0])`, where `save`
+  tells whether it did.
 - No shell exists in WebAssembly: `%sh{}`, `|`, `!` and `$` fail with an error, unless the
   engine gets one (`KakouneEngine.load({ shell, shellBuild: () => import("kakoune-wasm/shell") })`). The editor refuses host edits and
   selections while a shell command runs.

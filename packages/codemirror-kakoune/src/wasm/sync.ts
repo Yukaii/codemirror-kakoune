@@ -76,36 +76,95 @@ function trimChange(from: number, before: string, after: string, cursor = -1): T
   return { from: from + start, to: from + before.length - end, insert: after.slice(start, after.length - end) };
 }
 
-/** How much of the text has to be the same again for a change to end (less after a small one). */
+/** How much of the text has to be the same again for a change to end, but for a small change or a whole word. */
 const SAME = 4;
 /** How far to look for that, in both texts together. */
 const NEAR = 64;
-/** Longer changes are found by this much text, up to this many times. */
+/** Longer changes are found by this much text. */
 const FAR = 32;
-const MAX_FAR = 200;
+/** How many steps to spend on all changes of an event; after that, what is left of each is replaced as a whole. */
+const MAX_STEPS = 8_000_000;
+
+const splitsPair = (text: string, pos: number) =>
+  pos > 0 && pos < text.length && isHighSurrogate(text.charCodeAt(pos - 1)) && (text.charCodeAt(pos) & 0xfc00) === 0xdc00;
+
+const isWordChar = (ch: string | undefined) => ch !== undefined && /[\p{L}\p{N}_]/u.test(ch);
+const isWordEdge = (text: string, pos: number) => !isWordChar(text[pos - 1]) || !isWordChar(text[pos]);
+
+/** Whether the same word, short as it is, is at `i` of `a` and `j` of `b`, maybe after a space and the like. */
+function sameWord(a: string, i: number, b: string, j: number): boolean {
+  if (a[i] !== b[j] || !isWordEdge(a, i) || !isWordEdge(b, j)) return false;
+  for (let k = 0, inWord = false; k < SAME; k++) {
+    if (inWord && !isWordChar(a[i + k]) && !isWordChar(b[j + k])) return true;
+    if (a[i + k] === undefined || a[i + k] !== b[j + k]) return false;
+    inWord = isWordChar(a[i + k]);
+  }
+  return false;
+}
 
 /**
- * Splits a replacement into the parts that differ. Joining lines, say, is
+ * Splits a replacement of `a` into the parts that differ. Joining lines, say, is
  * reported as one new line for all of them; an edit that someone else makes in
  * that text at the same time would have no place in it.
- *
- * This goes through both texts once, and does not always find the shortest
- * changes, but the lines can be long.
  */
-function splitChange({ from, to, insert: b }: TextChange, a: string): TextChange[] {
-  if (!a || !b) return [{ from, to, insert: b }];
-  const splitsPair = (text: string, pos: number) =>
-    pos > 0 && pos < text.length && isHighSurrogate(text.charCodeAt(pos - 1)) && (text.charCodeAt(pos) & 0xfc00) === 0xdc00;
+function splitChange(change: TextChange, a: string, budget: { steps: number }): TextChange[] {
+  const b = change.insert;
+  if (!a || !b) return [change];
+  if (a.length !== b.length) return splitByText(change, a, budget);
+  // `~`, `` ` `` and `r` change characters and keep their places.
+  const byPlace = splitByPlace(change, a);
+  if (a.toLowerCase() === b.toLowerCase()) return byPlace;
+  const byText = splitByText(change, a, budget);
+  const size = (changes: TextChange[]) => changes.reduce((sum, { from, to, insert }) => sum + to - from + insert.length, 0);
+  return size(byText) < size(byPlace) ? byText : byPlace;
+}
+
+/** The parts of a text of the same length that differ, character by character. */
+function splitByPlace({ from, insert: b }: TextChange, a: string): TextChange[] {
+  const changes: TextChange[] = [];
+  for (let i = 0; i < a.length; ) {
+    if (a[i] === b[i]) {
+      i++;
+      continue;
+    }
+    let start = i;
+    while (i < a.length && a[i] !== b[i]) i++;
+    if (splitsPair(a, start) || splitsPair(b, start)) start--;
+    if (splitsPair(a, i) || splitsPair(b, i)) i++;
+    changes.push({ from: from + start, to: from + i, insert: b.slice(start, i) });
+  }
+  return changes;
+}
+
+/**
+ * The parts that differ, where characters may have moved. This goes through both
+ * texts once, and does not always find the shortest changes.
+ */
+function splitByText({ from, insert: b }: TextChange, a: string, budget: { steps: number }): TextChange[] {
   const sameAt = (i: number, j: number, length = SAME) => {
-    for (let k = 0; k < length; k++) if (a[i + k] !== b[j + k]) return false; // both are undefined at the end
+    budget.steps--;
+    for (let k = 0; k < length; k++)
+      if (a[i + k] !== b[j + k]) return k > 0 && sameWord(a, i, b, j) && !splitsPair(a, i) && !splitsPair(b, j); // both are undefined at the end
     return !splitsPair(a, i) && !splitsPair(b, j);
   };
-  let searches = 0;
+  const breaks = [a, b].map((text) => Array.from(text.matchAll(/\n/g), ({ index }) => index).reverse());
+  /** The next line breaks, if as many follow in both texts. */
+  const lineEnds = (i: number, j: number): [number, number] | null => {
+    const [nextA, nextB] = [i, j].map((pos, side) => {
+      const list = breaks[side];
+      while (list.length && list[list.length - 1] < pos) list.pop();
+      return list;
+    });
+    return nextA.length && nextA.length === nextB.length ? [nextA[nextA.length - 1], nextB[nextB.length - 1]] : null;
+  };
   const nextSame = (i: number, j: number): [number, number] | null => {
+    if (budget.steps <= 0) return null;
     for (let d = 1; d <= NEAR; d++)
       for (let di = Math.max(0, d - (b.length - j)); di <= Math.min(d, a.length - i); di++)
         if (sameAt(i + di, j + d - di, Math.min(d + 1, SAME))) return [i + di, j + d - di];
-    if (searches++ >= MAX_FAR) return null;
+    const ends = lineEnds(i, j);
+    if (ends) return ends;
+    budget.steps -= (a.length - i + b.length - j) / 16;
     const removed = j + FAR <= b.length ? a.indexOf(b.slice(j, j + FAR), i) : -1;
     const added = i + FAR <= a.length ? b.indexOf(a.slice(i, i + FAR), j) : -1;
     if (removed >= 0 && (added < 0 || removed - i <= added - j) && sameAt(removed, j)) return [removed, j];
@@ -173,10 +232,11 @@ export function lineChangesToSpecs(
     return offset;
   };
 
+  const budget = { steps: MAX_STEPS };
   let added = 0; // lines, by the changes before this one
   const trim = (from: number, before: string, after: string, cursor: number) => {
     const change = trimChange(from, before, after, cursor);
-    return splitChange(change, before.slice(change.from - from, change.to - from));
+    return splitChange(change, before.slice(change.from - from, change.to - from), budget);
   };
 
   return changes.flatMap(([line, removed, text]) => {
@@ -280,4 +340,13 @@ export function selectionToKakoune(doc: Text, selection: EditorSelection): Kakou
     else if (r.head < r.anchor) anchor = charBefore(doc, r.anchor);
     return [...toCoord(doc, anchor), ...toCoord(doc, cursor)] as KakouneRange;
   });
+}
+
+/** Characters that Kakoune may not hold: NUL, half of a surrogate pair, and what stands for these. */
+const unusual = /[\0\p{Cs}\ufdd0-\ufdef\ufffd]/gu;
+
+/** Whether `kakoune` is `doc`, but for characters that are U+FFFD in Kakoune because there are too many different ones. */
+export function isSameText(kakoune: string, doc: string): boolean {
+  return kakoune === doc ||
+    (kakoune.length === doc.length && kakoune.replace(unusual, "\ufffd") === doc.replace(unusual, "\ufffd"));
 }

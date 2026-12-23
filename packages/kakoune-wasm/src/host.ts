@@ -79,6 +79,12 @@ export const COMMANDS_SCRIPT = [
 /** Shows a buffer in a client. */
 export const showBuffer = (name: string) => `kakoune-host-show-buffer -- ${quoteKakoune(name)}`;
 
+/** Hands the undo keys to the host, or back to Kakoune. */
+export const undoScript = (toHost: boolean) =>
+  [["u", "undo"], ["U", "redo"], ["<c-k>", "undo"], ["<c-j>", "redo"]].map(([key, name]) => toHost
+    ? `map buffer normal ${key} ': kakoune-host ${name} %val{count}<ret>' -docstring '${name}'`
+    : `unmap buffer normal ${key}`).join("\n");
+
 /** What a new session runs in its client. */
 export function sessionScript(options: { commands: boolean; undo: boolean }): string {
   return [
@@ -86,10 +92,7 @@ export function sessionScript(options: { commands: boolean; undo: boolean }): st
     "hook -always buffer BufClose .* %{ kakoune-host closed }",
     "kakoune-host opened %val{bufname}",
     ...(options.commands ? Object.keys(COMMANDS).map((name) => `alias buffer ${name} ${hidden(name)}`) : []),
-    ...(options.undo
-      ? [["u", "undo"], ["U", "redo"], ["<c-k>", "undo"], ["<c-j>", "redo"]].map(
-          ([key, name]) => `map buffer normal ${key} ': kakoune-host ${name} %val{count}<ret>' -docstring '${name}'`)
-      : []),
+    ...(options.undo ? [undoScript(true)] : []),
   ].join("\n");
 }
 

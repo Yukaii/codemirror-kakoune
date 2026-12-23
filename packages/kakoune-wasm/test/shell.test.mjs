@@ -147,6 +147,16 @@ test("deleting a session's buffer ends the session, and the engine goes on", { s
   assert.match(other.text, /X.*Y|Y.*X/);
 });
 
+test("a session that can't be opened closes, and tells the host", { skip }, async (t) => {
+  const engine = await load(t);
+  engine.module._kak_bridge_open = async () => -1;
+  const errors = [];
+  const session = engine.open({ text: "one", onEvent: () => {}, onError: (e) => errors.push(e.message) });
+  await settle(engine);
+  assert.deepEqual(errors, ["Kakoune could not open a session"]);
+  assert.equal(session.isClosed, true);
+});
+
 test("a shell without shellBuild is a clear error, before anything is loaded", async () => {
   const message = /Pass `shellBuild: \(\) => import\("kakoune-wasm\/shell"\)`/;
   await assert.rejects(KakouneEngine.load({ ...quiet, shell: fakeShell }), message);

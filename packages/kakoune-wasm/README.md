@@ -36,7 +36,17 @@ session.exec("set-option buffer tabstop 2");
 await session.text();                        // what Kakoune has, to check it against the host's text
 ```
 
-Sessions share registers, options and hooks, like `kak -c` clients of one server.
+Sessions share registers, options and hooks, like `kak -c` clients of one server. Keys, pasted text,
+`exec()` and `text()` take effect in the order of the calls. `session.configure()` runs a command of
+the host's own, such as an option, at once.
+
+Kakoune sends the events of all sessions together. If `onEvent` of one makes the host edit another
+session's text (the same document in two editors, say), Kakoune may have changed that text already:
+`session.pendingEvents` has the events still to come. Call `session.flush()` to get them before you
+edit, or map the edit over their changes before `replace()`, and them over the edit.
+
+`engine.open()` throws if there is an error; with a shell build, which opens the session later,
+`onError` gets it.
 
 Two more callbacks let the host own what Kakoune can't do for it:
 
@@ -44,11 +54,13 @@ Two more callbacks let the host own what Kakoune can't do for it:
   instead of using Kakoune's undo tree, where edits made with `session.replace` are too.
   A kakrc's own mappings of these keys have no effect.
 - `onCommand({ name, force, args })`: gets `:w`, `:q`, `:e`, `:b`, `:db` and the like, which then do
-  nothing in Kakoune, and keeps the session on its buffer. It may return a Promise, e.g. of a save.
+  nothing in Kakoune, and keeps the session on its buffer. Return true for a command that you have
+  done, or a Promise of it, e.g. of a save; anything else, also undefined, is an error.
   Without it, `:q` ends the session and `:e` leaves it on a buffer the host doesn't see.
 
-For both, returning false shows an error in the status line. After a refused command, the rest
-of the command line is not run: `:w; q` doesn't quit without having saved.
+Errors are shown in the status line; `onUndo` returns false for one. After a command that was not
+done, the rest of the command line is not run: `:w; q` doesn't quit without having saved.
+`session.setOnUndo()` sets or removes `onUndo` later.
 
 `onCommand` also gets commands reached through an alias (`alias global W write`, in a kakrc or
 typed), a script or another buffer. The commands are replaced in the whole engine for this, once
