@@ -54,8 +54,8 @@ failed (a WebAssembly trap, say), which ends all sessions and leaves the engine 
 one then. The session is closed by that time, `session.error` has the error too, and nothing you call
 on it does anything. This is the same in both builds. Without `onError`, `engine.open()` throws an
 error that it knows at once, and others are logged. An error in a Kakoune command is none of these: it
-is shown in the status line, or rejects the promise of `exec()`. Neither is an exception in one of
-your callbacks, which is logged and costs no other event.
+is shown in the status line, and the promise of `exec()` resolves all the same. Neither is an
+exception in one of your callbacks, which is logged and costs no other event.
 
 `keyFromEvent(event, { text })` gives Kakoune's name for a key press. Say whether Kakoune takes text
 (insert mode, prompts): Option on a Mac then types `[`, `|`, `@` and other characters that some

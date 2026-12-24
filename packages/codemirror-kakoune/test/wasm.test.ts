@@ -23,6 +23,9 @@ import {
   type KakouneWasmOptions,
 } from "../src/wasm";
 
+// jsdom has no layout, which CodeMirror measures after a while.
+Range.prototype.getClientRects = () => [] as unknown as DOMRectList;
+
 interface MockSession {
   options: SessionOptions;
   exec: jest.Mock;
@@ -712,6 +715,8 @@ describe("kakouneWasm (CodeMirror 6) input methods", () => {
     const now = jest.spyOn(Date, "now").mockReturnValue(1e12);
     start(view);
     expect(view.state.doc.toString()).toBe("\nthree");
+    // Newer versions of CodeMirror do the same; they find nothing left.
+    expect(session.replace.mock.calls).toEqual([[0, 0, 1, 3, ""]]);
     now.mockReturnValue(1e12 + 5000);
     view.dispatch({ changes: { from: 0, insert: "你" }, userEvent: "input.type.compose.start" });
     undo(view);

@@ -80,12 +80,17 @@ new EditorView({
 - In a `readOnly` editor, motions and selections work and edits report "buffer is read-only".
 - An input method composes in insert mode and in prompts. In normal mode its text is ignored.
   On macOS, Option is Kakoune's Alt in normal mode, dead keys such as Option+i too. Where text is
-  typed, it types accents, and `[`, `|`, `@` and the like on keyboards that have them there.
+  typed, dead keys begin an accent, and Option types `[`, `|`, `@` and the like on keyboards that have
+  them there, but not letters such as å, ø or ß.
   While a prompt is open, the focus is in a hidden text field inside the editor. To your app the
   editor stays focused (`view.hasFocus`, `focusChanged`, `blur`), and your key bindings work.
-  At several carets it composes at all of them.
-  Use `@codemirror/view` 6.43.5 or newer for input methods: older ones, which work otherwise, have
-  errors when text is composed next to a cursor that Kakoune draws at the end of a line, or at several.
+  At several carets it composes at all of them, with two exceptions that CodeMirror has by itself too:
+  carets one or two characters apart, where only one may get the text, and a main caret at the start of
+  a line or on an empty one, where the first piece of the text stays in front of the rest.
+  Use `@codemirror/view` 6.43.5 or newer for input methods. Older versions, which work otherwise, have
+  these problems: in normal mode, an input method cancelled on an empty line moves the selection a line
+  down, and one used at the end of a line moves the selection too; at several carets at the end of a
+  line or on empty lines, every step of the composed text stays.
 - `kakouneSession(view)?.exec("set-option global indentwidth 2")` runs Kakoune commands;
   `KakouneEngine.load({ config, kakrc, userKakrc })` configures the server. To let users
   bring their own kakrc, see `checkKakrc` and `openKakrcDialog` in

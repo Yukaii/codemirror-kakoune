@@ -7,14 +7,27 @@ import { EditorView } from "@codemirror/view";
 /** States of editors in which a composition begins right now. */
 const beginning = new WeakSet<EditorState>();
 
-const begin = (_event: Event, view: EditorView) => {
-  const { state } = view;
-  beginning.add(state);
-  queueMicrotask(() => beginning.delete(state));
-};
-
-/** For `isComposedInput`: sees the beginning of a composition before CodeMirror does. */
-export const compositionObserver: Extension = EditorView.domEventObservers({ compositionstart: begin, compositionupdate: begin });
+/**
+ * For `isComposedInput`: sees the beginning of a composition before CodeMirror
+ * does. Where the editor `takesText`, it deletes selected lines then, as
+ * CodeMirror does by itself since 6.43.12: the browser would begin a new
+ * composition in what is left of them, and leave the first piece of text there.
+ */
+export function compositionObserver(takesText: (state: EditorState) => boolean): Extension {
+  const begin = (_event: Event, view: EditorView) => {
+    const { state } = view;
+    beginning.add(state);
+    queueMicrotask(() => beginning.delete(state));
+    const { main, ranges } = state.selection;
+    if (view.compositionStarted || state.readOnly || !takesText(state)) return;
+    if (main.empty || view.lineBlockAt(main.from).from === view.lineBlockAt(main.to).from) return;
+    view.dispatch({
+      changes: ranges.filter((range) => !range.empty).map(({ from, to }) => ({ from, to })),
+      userEvent: "input",
+    });
+  };
+  return EditorView.domEventObservers({ compositionstart: begin, compositionupdate: begin });
+}
 
 /** States of editors in which the browser may change the document although its input was prevented. */
 const refused = new WeakSet<EditorState>();

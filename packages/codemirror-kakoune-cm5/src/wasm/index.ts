@@ -474,7 +474,8 @@ export function kakouneWasm(cm: CodeMirror.Editor, options: KakouneWasmCm5Option
 
   const onChanges = (_instance: CodeMirror.Editor, changes: CodeMirror.EditorChange[]) => {
     const s = activeSession();
-    if (syncing || !s) return;
+    // Not `syncing`: the host may edit in a callback, and Kakoune's own changes have an origin.
+    if (!s) return;
     if (s.pendingEvents.some((e) => e.changes) && changes.every((change) => change.origin !== KAKOUNE_SYNC_ORIGIN)) {
       catchUp(s, changes);
       return;

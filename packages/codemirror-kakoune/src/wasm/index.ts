@@ -1098,7 +1098,7 @@ export function kakouneWasm(options: KakouneWasmOptions): Extension {
     kakouneSelectionsField,
     kakouneShellBusyField,
     refuseWhileBusy,
-    compositionObserver,
+    compositionObserver((state) => state.field(kakouneModeField) === "insert"),
     refuseComposition,
     insertionField,
     joinComposition,

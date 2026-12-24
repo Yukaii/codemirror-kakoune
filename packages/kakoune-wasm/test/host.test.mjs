@@ -613,6 +613,12 @@ test("<s-ret> and <c-h> work where text is typed, unless a kakrc maps them", asy
   const other = open("one");
   await other.keys("i<c-h><s-ret><esc>");
   assert.equal(other.text, "HRone");
+  engine.dispose();
+  // Without `kakrc`, the user's is not read.
+  await load({ userKakrc: "map global insert <c-h> H" });
+  const plain = open("one");
+  await plain.keys("iab<c-h><s-ret><esc>");
+  assert.equal(plain.text, "a\none");
 });
 
 test("the published types have nothing internal", async () => {

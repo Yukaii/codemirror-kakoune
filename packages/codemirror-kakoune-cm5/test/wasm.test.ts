@@ -300,6 +300,22 @@ describe("kakouneWasm (CodeMirror 5)", () => {
     handle.destroy();
   });
 
+  it("sends Kakoune the edits that the host makes in a callback", () => {
+    for (const callback of ["onModeChange", "onSelectionChange"]) {
+      const mock = createMockEngine();
+      const cm = createEditor("abc");
+      const handle = kakouneWasm(cm, {
+        engine: mock as unknown as KakouneEngine,
+        [callback]: () => cm.replaceRange("!", { line: 0, ch: 1 }),
+      });
+      const [session] = mock.sessions;
+      session.emit({ changes: [[0, 1, "xabc\n"]], selections: { main: 0, ranges: [[0, 1, 0, 1]] }, mode: "insert" });
+      expect(cm.getValue()).toBe("x!abc");
+      expect(session.replace.mock.calls).toEqual([[0, 1, 0, 1, "!"]]);
+      handle.destroy();
+    }
+  });
+
   it("types characters of AltGr", () => {
     jest.spyOn(navigator, "platform", "get").mockReturnValue("Win32");
     const mock = createMockEngine();

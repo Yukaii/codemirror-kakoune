@@ -239,7 +239,7 @@ export class KakouneEngine {
     const args = ["-ui", "json", "-d", "-s", "browser"];
     if (!options.kakrc) args.push("-n");
     // Inline completion menus would be drawn by the host; keep them to prompts by default.
-    args.push("-E", ["set-option global autocomplete prompt", HOST_SCRIPT, options.userKakrc === undefined ? KEYS_SCRIPT : "", options.config ?? ""].join("\n"));
+    args.push("-E", ["set-option global autocomplete prompt", HOST_SCRIPT, options.kakrc && options.userKakrc !== undefined ? "" : KEYS_SCRIPT, options.config ?? ""].join("\n"));
     // A Promise on the shell build when the kakrc ran a shell command.
     const status = await (mod.callMain(args) as MaybePromise<number>);
     if (status !== 0) throw new Error(`Kakoune failed to start (status ${status})`);
