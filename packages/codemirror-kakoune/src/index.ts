@@ -348,7 +348,7 @@ export function kakoune(options: KakouneOptions = {}): Extension {
     kakouneEditorAttributes,
     kakouneLineCursor,
     createPromptHandler(),
-    compositionObserver,
+    compositionObserver(takesText),
     EditorState.transactionFilter.of(tr => (isComposedInput(tr) && !takesText(tr.startState) ? [] : tr)),
     Prec.highest(
       keymap.of([
