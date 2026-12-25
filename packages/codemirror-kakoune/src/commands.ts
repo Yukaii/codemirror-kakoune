@@ -1,4 +1,4 @@
-import { countColumn, EditorSelection, StateEffect, StateField, type SelectionRange, type Text } from "@codemirror/state";
+import { countColumn, EditorSelection, StateEffect, StateField, type ChangeDesc, type SelectionRange, type Text } from "@codemirror/state";
 import { isolateHistory } from "@codemirror/commands";
 import { getIndentUnit, indentString, indentUnit } from "@codemirror/language";
 import { EditorView } from "@codemirror/view";
@@ -590,21 +590,24 @@ type TextRange = { from: number; to: number };
 
 const pipeKeys: Record<PipeMode, string> = { "pipe": "|", "pipe-to": "<a-|>" };
 
+function mapTextRanges(ranges: readonly TextRange[], changes: ChangeDesc): TextRange[] {
+  return ranges.map(range => {
+    const from = changes.mapPos(range.from, 1);
+    return { from, to: Math.max(from, changes.mapPos(range.to, -1)) };
+  });
+}
+
 /** Where the output of a pipe command goes; `null` when it is done. */
-const setPendingPipeEffect = StateEffect.define<{ id: object; ranges: readonly TextRange[] | null }>();
+const setPendingPipeEffect = StateEffect.define<{ id: object; ranges: readonly TextRange[] | null }>({
+  map: ({ id, ranges }, changes) => ({ id, ranges: ranges && mapTextRanges(ranges, changes) })
+});
 
 /** The pipe commands whose output is still to come, with ranges that follow the text. Added by the first one. */
 const pendingPipesField = StateField.define<ReadonlyArray<{ id: object; ranges: readonly TextRange[] }>>({
   create: () => [],
   update(pipes, tr) {
     if (tr.docChanged && pipes.length > 0) {
-      pipes = pipes.map(({ id, ranges }) => ({
-        id,
-        ranges: ranges.map(range => {
-          const from = tr.changes.mapPos(range.from, 1);
-          return { from, to: Math.max(from, tr.changes.mapPos(range.to, -1)) };
-        })
-      }));
+      pipes = pipes.map(({ id, ranges }) => ({ id, ranges: mapTextRanges(ranges, tr.changes) }));
     }
     for (const effect of tr.effects) {
       if (effect.is(setPendingPipeEffect)) {

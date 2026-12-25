@@ -303,6 +303,17 @@ describe("onPipe with a promise", () => {
     expect(view.state.selection.main).toMatchObject({ anchor: 0, head: 0 });
   });
 
+  it.each([[0, ">1 2 three"], [4, "1 >2 three"], [8, "1 2 >three"]])("follows a change that a filter adds at %d when it starts to wait", async (from, expected) => {
+    const view = createView("one two three", { onPipe: ({ inputs }) => Promise.resolve(inputs.map((_, i) => String(i + 1))) },
+      EditorState.transactionFilter.of(tr => (tr.effects.some(({ value }) => value?.id && value.ranges)
+        ? [tr, { changes: { from, insert: ">" }, sequential: true }]
+        : tr)));
+    view.dispatch({ selection: EditorSelection.create([EditorSelection.range(0, 3), EditorSelection.range(4, 7)]) });
+    press(view, "|x<Enter>");
+    await new Promise(resolve => setTimeout(resolve));
+    expect(view.state.doc.toString()).toBe(expected);
+  });
+
   it("changes nothing when the selected text changed meanwhile", async () => {
     const { view, finish, error } = waiting();
     view.dispatch({ changes: { from: 5, to: 6, insert: "o" } });
