@@ -25,6 +25,7 @@ import {
   StateField,
   Text,
   Transaction,
+  type ChangeDesc,
   type Extension,
   type Range,
   type StateEffectType,
@@ -249,7 +250,26 @@ interface DrawnSelections {
   anchors: number[];
   main: number;
 }
-const setDrawn: StateEffectType<DrawnSelections> = StateEffect.define();
+
+/**
+ * `side` says where a cursor goes when text is inserted right before its
+ * character: with that (1), or before the text (-1).
+ */
+function mapDrawn(value: DrawnSelections, changes: ChangeDesc, side: number, endSide = -1): DrawnSelections {
+  // Past the end if a filter dropped the change that they are for, but not the effect.
+  const map = (pos: number, assoc: number) => changes.mapPos(Math.min(pos, changes.length), assoc);
+  return {
+    ranges: value.ranges.map(([from, to]) => [map(from, 1), map(to, endSide)]),
+    cursors: value.cursors.map((p) => map(p, side)),
+    anchors: value.anchors.map((p, i) => map(p, p === value.cursors[i] ? side : 1)),
+    main: value.main,
+  };
+}
+
+/** Kakoune's selections after a change of its own; `map` is for what a filter of the host's adds to that. */
+const setDrawn: StateEffectType<DrawnSelections & { insert: boolean }> = StateEffect.define({
+  map: (value, changes) => ({ ...mapDrawn(value, changes, value.insert ? -1 : 1), insert: value.insert }),
+});
 
 /**
  * Kakoune's current input mode for this editor; empty after an error, when the
@@ -318,13 +338,7 @@ const drawnField = StateField.define<DrawnSelections>({
     // there has to grow with it: moving the text out would end the composition.
     const insert = tr.startState.field(kakouneModeField) === "insert";
     const composed = insert && tr.isUserEvent("input.type");
-    const side = insert && !composed ? -1 : 1;
-    return {
-      ranges: value.ranges.map(([from, to]) => [tr.changes.mapPos(from, 1), tr.changes.mapPos(to, composed ? 1 : -1)]),
-      cursors: value.cursors.map((p) => tr.changes.mapPos(p, side)),
-      anchors: value.anchors.map((p, i) => tr.changes.mapPos(p, p === value.cursors[i] ? side : 1)),
-      main: value.main,
-    };
+    return mapDrawn(value, tr.changes, insert && !composed ? -1 : 1, composed ? 1 : -1);
   },
 });
 
@@ -470,7 +484,7 @@ const kakounePlugin = ViewPlugin.fromClass(
       uis.get(view)?.clear();
       lastStatus.delete(view);
       view.dispatch({
-        effects: [setMode.of(""), setDrawn.of({ ranges: [], cursors: [], anchors: [], main: 0 })],
+        effects: [setMode.of(""), setDrawn.of({ ranges: [], cursors: [], anchors: [], main: 0, insert: false })],
         annotations: kakouneSync.of(true),
         filter: false,
       });
@@ -744,7 +758,7 @@ const kakounePlugin = ViewPlugin.fromClass(
           spec.selection = selection;
           this.taken = false;
         }
-        effects.push(setDrawn.of({ ranges, cursors, anchors, main: mainIndex }), setSelections.of(selections));
+        effects.push(setDrawn.of({ ranges, cursors, anchors, main: mainIndex, insert }), setSelections.of(selections));
         spec.scrollIntoView = !!e.selections && !!e.input && !this.leaving;
         this.selected = false;
       }

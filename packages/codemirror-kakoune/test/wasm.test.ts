@@ -1,5 +1,5 @@
 import { EditorView } from "@codemirror/view";
-import type { KakouneEngine, KakouneSessionEvent, SessionOptions } from "kakoune-wasm";
+import type { KakouneEngine, KakouneSelections, KakouneSessionEvent, SessionOptions } from "kakoune-wasm";
 
 jest.mock("kakoune-wasm", () => ({
   KakouneEngine: class {},
@@ -1204,6 +1204,51 @@ describe("kakouneWasm (CodeMirror 6) selections of the host", () => {
     other.session.emit({ selections: at([0, 4, 0, 4]) });
     expect(other.view.state.selection.main).toMatchObject({ anchor: 4, head: 5 });
     other.view.destroy();
+  });
+
+  describe.each([false, true])("stay on their characters when a filter adds a change (caretInNormalMode: %s)", (caretInNormalMode) => {
+    const twice: KakouneSelections["ranges"] = [[0, 1, 0, 1], [0, 4, 0, 4]];
+    // The text with the change, what is selected, where the filter adds ">", and what is selected then.
+    it.each<[name: string, text: string, ranges: KakouneSelections["ranges"], at: number, expected: KakouneSelections["ranges"], cursors: string[]]>([
+      ["before", "axcdef", [[0, 1, 0, 1]], 0, [[0, 2, 0, 2]], ["x"]],
+      ["right before", "axcdef", [[0, 1, 0, 1]], 1, [[0, 2, 0, 2]], ["x"]],
+      ["inside", "axyzef", [[0, 1, 0, 3]], 2, [[0, 1, 0, 4]], ["z"]],
+      ["inside, backwards", "axyzef", [[0, 3, 0, 1]], 2, [[0, 4, 0, 1]], ["x"]],
+      ["right after", "axydef", [[0, 1, 0, 2]], 3, [[0, 1, 0, 2]], ["y"]],
+      ["after", "axydef", [[0, 1, 0, 2]], 5, [[0, 1, 0, 2]], ["y"]],
+      ["before several", "ax ay ab", twice, 0, [[0, 2, 0, 2], [0, 5, 0, 5]], ["x", "y"]],
+      ["between several", "ax ay ab", twice, 3, [[0, 1, 0, 1], [0, 5, 0, 5]], ["x", "y"]],
+      ["after several", "ax ay ab", twice, 7, [[0, 1, 0, 1], [0, 4, 0, 4]], ["x", "y"]],
+    ])("%s", (_name, text, ranges, at, expected, cursors) => {
+      const { view, session } = createView("abcdef", { caretInNormalMode }, EditorState.transactionFilter.of((tr) =>
+        tr.docChanged ? [tr, { changes: { from: at, insert: ">" }, sequential: true }] : tr));
+      session.emit({ changes: [[0, 1, `${text}\n`]], selections: { main: 0, ranges } });
+      expect(view.state.doc.toString()).toBe(`${text.slice(0, at)}>${text.slice(at)}`);
+      expect(session.replace.mock.calls).toEqual([[0, at, 0, at, ">"]]);
+      expect(session.select).toHaveBeenLastCalledWith(expected, 0);
+      expect(Array.from(view.contentDOM.querySelectorAll(".cm-kakoune-cursor"), (el) => el.textContent)).toEqual(cursors);
+      view.destroy();
+    });
+
+    it("also if the filter drops Kakoune's change", () => {
+      const { view, session } = createView("ab", { caretInNormalMode }, EditorState.transactionFilter.of((tr) =>
+        tr.docChanged ? [{ effects: tr.effects, annotations: kakouneSync.of(true) }, { changes: { from: 0, insert: ">" } }] : tr));
+      session.emit({ changes: [[0, 1, "abcdef\n"]], selections: { main: 0, ranges: [[0, 5, 0, 5]] } });
+      expect(view.state.doc.toString()).toBe(">ab");
+      expect(session.replace.mock.calls).toEqual([[0, 0, 0, 6, ">ab"]]);
+      view.destroy();
+    });
+  });
+
+  it("in insert mode, stay before what a filter adds at the caret", () => {
+    const { view, session } = createView("ab", {}, EditorState.transactionFilter.of((tr) =>
+      tr.docChanged ? [tr, { changes: { from: 2, insert: ">" }, sequential: true }] : tr));
+    session.emit({ mode: "insert", changes: [[0, 1, "axb\n"]], selections: at([0, 2, 0, 2]) });
+    expect(view.state.doc.toString()).toBe("ax>b");
+    expect(view.state.selection.main.head).toBe(2);
+    expect(view.contentDOM.querySelector(".cm-kakoune-cursor")?.textContent).toBe(">");
+    expect(session.select).toHaveBeenLastCalledWith([[0, 2, 0, 2]], 0);
+    view.destroy();
   });
 });
 

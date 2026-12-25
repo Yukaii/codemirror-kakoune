@@ -209,6 +209,37 @@ export const kakouneInitialModeFacet: Facet<KakouneMode, KakouneMode> = Facet.de
   }
 });
 
+type StoredRanges = Array<{ anchor: number; head: number }>;
+
+/** Also takes a position past the end: that of an effect, if a filter dropped the change that it is for. */
+function mapPos(changes: ChangeDesc, pos: number, assoc: number): number {
+  return changes.mapPos(Math.min(pos, changes.length), assoc);
+}
+
+/** Maps a range like CodeMirror maps its selection: text inserted at an edge stays outside. */
+function mapRange({ anchor, head }: StoredRanges[number], changes: ChangeDesc): StoredRanges[number] {
+  const from = mapPos(changes, Math.min(anchor, head), anchor === head ? -1 : 1);
+  // An edit over the whole range leaves its end before its start: only a cursor is left.
+  const to = mapPos(changes, Math.max(anchor, head), -1);
+  return to < from ? { anchor: to, head: to } : anchor <= head ? { anchor: from, head: to } : { anchor: to, head: from };
+}
+
+function mapRanges(ranges: StoredRanges, changes: ChangeDesc): StoredRanges {
+  return ranges.map(range => mapRange(range, changes));
+}
+
+function mapJumpState(value: KakouneJumpState, changes: ChangeDesc): KakouneJumpState {
+  return { ...value, entries: value.entries.map(entry => ({ ...entry, ranges: mapRanges(entry.ranges, changes) })) };
+}
+
+function mapAnchors(anchors: number[], changes: ChangeDesc): number[] {
+  return anchors.map(pos => mapPos(changes, pos, 1));
+}
+
+// An effect holds positions in the document after the changes that it comes with. A transaction
+// filter can add changes to those; `map` moves the positions with them.
+const mapSnapshot = (ranges: StoredRanges | null, changes: ChangeDesc) => ranges && mapRanges(ranges, changes);
+
 /** State effect that changes the current Kakoune mode. */
 export const setKakouneModeEffect: StateEffectType<KakouneMode> = StateEffect.define<KakouneMode>();
 /** State effect that updates the yank/paste register. */
@@ -233,27 +264,29 @@ export const setKakouneSearchSelectionEffect: StateEffectType<
   Array<{ anchor: number; head: number }> | null
 > = StateEffect.define<
   Array<{ anchor: number; head: number }> | null
->();
+>({ map: mapSnapshot });
 /** State effect that stores a snapshot of selections before opening the select prompt. */
 export const setKakouneSelectSelectionEffect: StateEffectType<
   Array<{ anchor: number; head: number }> | null
 > = StateEffect.define<
   Array<{ anchor: number; head: number }> | null
->();
+>({ map: mapSnapshot });
 /** State effect that stores a snapshot of selections before opening the split prompt. */
 export const setKakouneSplitSelectionEffect: StateEffectType<
   Array<{ anchor: number; head: number }> | null
 > = StateEffect.define<
   Array<{ anchor: number; head: number }> | null
->();
+>({ map: mapSnapshot });
 
 /** State effect that updates the Kakoune jump list state. */
-export const setKakouneJumpStateEffect: StateEffectType<KakouneJumpState> = StateEffect.define<KakouneJumpState>();
+export const setKakouneJumpStateEffect: StateEffectType<KakouneJumpState> = StateEffect.define<KakouneJumpState>({ map: mapJumpState });
 
 /** State effect that updates the Kakoune selection repeat count. */
 export const setKakouneSelectionRepeatCountEffect: StateEffectType<number> = StateEffect.define<number>();
 /** State effect that stores replace-mode insert anchors after `c`. */
-export const setKakouneReplaceInsertAnchorsEffect: StateEffectType<number[] | null> = StateEffect.define<number[] | null>();
+export const setKakouneReplaceInsertAnchorsEffect: StateEffectType<number[] | null> = StateEffect.define<number[] | null>({
+  map: (anchors, changes) => anchors && mapAnchors(anchors, changes)
+});
 /** State effect that sets or clears the pipe prompt. */
 export const setKakounePipePromptEffect: StateEffectType<{ text: string; mode: "pipe" | "pipe-to"; register?: string } | null> = StateEffect.define<{ text: string; mode: "pipe" | "pipe-to"; register?: string } | null>();
 /** State effect that sets or clears the last command error. */
@@ -265,7 +298,9 @@ export const setKakouneRecordedMacroKeysEffect: StateEffectType<string[]> = Stat
 /** State effect that sets named registers. */
 export const setKakouneNamedRegistersEffect: StateEffectType<Map<string, string>> = StateEffect.define<Map<string, string>>();
 /** State effect that updates selection history and index. */
-export const setKakouneSelectionHistoryEffect: StateEffectType<{ history: Array<Array<{ anchor: number; head: number }>>; index: number }> = StateEffect.define<{ history: Array<Array<{ anchor: number; head: number }>>; index: number }>();
+export const setKakouneSelectionHistoryEffect: StateEffectType<{ history: Array<Array<{ anchor: number; head: number }>>; index: number }> = StateEffect.define<{ history: Array<Array<{ anchor: number; head: number }>>; index: number }>({
+  map: ({ history, index }, changes) => ({ history: history.map(ranges => mapRanges(ranges, changes)), index })
+});
 /** State effect that updates the last object selection or character find action. */
 export const setKakouneLastSelectEffect: StateEffectType<KakouneLastSelect | null> = StateEffect.define<KakouneLastSelect | null>();
 
@@ -296,30 +331,16 @@ export const kakouneSelectionTypeField: StateField<KakouneSelectionType> = State
 /** How many entries the selection history and the jump list keep. */
 export const historyLimit = 100;
 
-type StoredRanges = Array<{ anchor: number; head: number }>;
-
-/** Maps a range like CodeMirror maps its selection: text inserted at an edge stays outside. */
-function mapRange({ anchor, head }: StoredRanges[number], changes: ChangeDesc): StoredRanges[number] {
-  const from = changes.mapPos(Math.min(anchor, head), anchor === head ? -1 : 1);
-  // An edit over the whole range leaves its end before its start: only a cursor is left.
-  const to = changes.mapPos(Math.max(anchor, head), -1);
-  return to < from ? { anchor: to, head: to } : anchor <= head ? { anchor: from, head: to } : { anchor: to, head: from };
-}
-
 /** Maps every stored position through document changes, so that restoring one stays in the document. */
 function mapStoredSelections(value: KakouneState, changes: ChangeDesc): KakouneState {
-  const map = <T extends StoredRanges | null>(ranges: T): T => (ranges && ranges.map(range => mapRange(range, changes))) as T;
   return {
     ...value,
-    selectionHistory: value.selectionHistory.map(map),
-    searchSelection: map(value.searchSelection),
-    selectSelection: map(value.selectSelection),
-    splitSelection: map(value.splitSelection),
-    replaceInsertAnchors: value.replaceInsertAnchors && value.replaceInsertAnchors.map(pos => changes.mapPos(pos, 1)),
-    jumpState: {
-      ...value.jumpState,
-      entries: value.jumpState.entries.map(entry => ({ ...entry, ranges: map(entry.ranges) }))
-    }
+    selectionHistory: value.selectionHistory.map(ranges => mapRanges(ranges, changes)),
+    searchSelection: mapSnapshot(value.searchSelection, changes),
+    selectSelection: mapSnapshot(value.selectSelection, changes),
+    splitSelection: mapSnapshot(value.splitSelection, changes),
+    replaceInsertAnchors: value.replaceInsertAnchors && mapAnchors(value.replaceInsertAnchors, changes),
+    jumpState: mapJumpState(value.jumpState, changes)
   };
 }
 
