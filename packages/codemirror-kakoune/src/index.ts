@@ -107,6 +107,17 @@ export {
   kakouneCommands
 } from "./commands.js";
 
+/** Runs a key and reports what it leaves pending. */
+function processKey(processor: KakouneKeyProcessor, view: EditorView, key: string): boolean {
+  const handled = processor.handle(view.state.field(kakouneStateField).mode, key, view);
+  view.state.facet(kakouneWhichKeyFacet)?.(
+    processor.getPending(),
+    processor.getPendingItems(view.state.field(kakouneStateField).mode),
+    processor.isWaitingForChar()
+  );
+  return handled;
+}
+
 function createKakouneHandler(processor: KakouneKeyProcessor) {
   return EditorView.domEventHandlers({
     beforeinput(event, view) {
@@ -193,18 +204,7 @@ function createKakouneHandler(processor: KakouneKeyProcessor) {
         }
       }
 
-      const handled = processor.handle(mode, key, view);
-
-      const whichKeyCallback = view.state.facet(kakouneWhichKeyFacet);
-      if (whichKeyCallback) {
-        whichKeyCallback(
-          processor.getPending(),
-          processor.getPendingItems(mode),
-          processor.isWaitingForChar()
-        );
-      }
-
-      if (handled) {
+      if (processKey(processor, view, key)) {
         event.preventDefault();
         event.stopPropagation();
         return true;
@@ -268,7 +268,8 @@ const kakouneSelectionDecorations = EditorView.decorations.compute(
   state => {
     const decorations: Range<Decoration>[] = [];
     for (const selection of state.selection.ranges) {
-      if (!selection.empty) {
+      // An edit over a whole selection leaves its end before its start.
+      if (selection.from < selection.to) {
         decorations.push(kakouneSelectionMark.range(selection.from, selection.to));
       }
     }
@@ -344,8 +345,9 @@ export function kakoune(options: KakouneOptions = {}): Extension {
               return commitPipePrompt(view);
             }
 
-            // Swallow Enter in select mode so the default keymap doesn't insert a newline
-            return state.mode !== "insert";
+            // Swallow Enter in select mode so the default keymap doesn't insert a newline.
+            // It may still commit a `:` prompt or be the character of `f` or `r`.
+            return state.mode !== "insert" && (processKey(processor, view, "<Enter>") || true);
           }
         },
         {
@@ -366,7 +368,7 @@ export function kakoune(options: KakouneOptions = {}): Extension {
             }
 
             // Swallow Backspace in select mode so the default keymap doesn't delete
-            return state.mode !== "insert";
+            return state.mode !== "insert" && (processKey(processor, view, "<Backspace>") || true);
           }
         },
         {
@@ -386,16 +388,7 @@ export function kakoune(options: KakouneOptions = {}): Extension {
               return cancelPipePrompt(view);
             }
 
-            processor.handle(state.mode, "<Esc>", view);
-            const whichKeyCallback = view.state.facet(kakouneWhichKeyFacet);
-            if (whichKeyCallback) {
-              const currentMode = view.state.field(kakouneStateField).mode;
-              whichKeyCallback(
-                processor.getPending(),
-                processor.getPendingItems(currentMode),
-                processor.isWaitingForChar()
-              );
-            }
+            processKey(processor, view, "<Esc>");
             return true;
           }
         }

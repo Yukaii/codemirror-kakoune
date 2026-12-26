@@ -3,10 +3,12 @@ import { redo, undo } from "@codemirror/commands";
 import type { EditorView } from "@codemirror/view";
 import type { EditorHost, KakouneMode, LineInfo, SelectionRange } from "kakoune-core-js";
 import {
+  kakouneSelectionTypeField,
   kakouneStateField,
   setKakouneModeEffect,
   setKakouneRegisterEffect,
-  setKakouneReplaceInsertAnchorsEffect
+  setKakouneReplaceInsertAnchorsEffect,
+  setKakouneSelectionTypeEffect
 } from "./state.js";
 
 export class Cm6Adapter implements EditorHost {
@@ -48,9 +50,11 @@ export class Cm6Adapter implements EditorHost {
   }
 
   getSelections(): SelectionRange[] {
+    const linewise = this.view.state.field(kakouneSelectionTypeField) === "line";
     return this.view.state.selection.ranges.map(range => ({
       anchor: range.anchor,
-      head: range.head
+      head: range.head,
+      ...(linewise ? { linewise } : {})
     }));
   }
 
@@ -64,6 +68,9 @@ export class Cm6Adapter implements EditorHost {
         ranges.map(range => EditorSelection.range(range.anchor, range.head)),
         nextMainIndex
       ),
+      effects: ranges.length > 0 && ranges.every(range => range.linewise)
+        ? setKakouneSelectionTypeEffect.of("line")
+        : [],
       scrollIntoView: true
     });
   }

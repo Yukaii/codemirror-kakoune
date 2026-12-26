@@ -114,7 +114,7 @@ describe("kakoune parity probe helpers", () => {
   it("pastes before multiple selections", () => {
     const result = runKakouneFixture({ in: "foobar", cmd: "xSo<ret>dP" });
 
-    expect(result.doc).toBe("foobar\n");
+    expect(result.doc).toBe("foobar");
   });
 
   it("reports split-selection state for the multi-selection paste path", () => {
@@ -302,54 +302,54 @@ describe("kakoune parity probe helpers", () => {
   });
 
   it("supports character find and extend motions (f, t, F, T, <a-f>, <a-t>, <a-F>, <a-T>)", () => {
-    // f - inclusive forward select
+    // f - inclusive forward select; i inserts before the selection
     const fRes = runKakouneFixture({
       in: "hello world",
       cmd: "foidone<esc>"
     });
-    expect(fRes.doc).toBe("helldoneo world");
+    expect(fRes.doc).toBe("donehello world");
 
     // t - exclusive forward select (stops before 'o', at second 'l')
     const tRes = runKakouneFixture({
       in: "hello world",
       cmd: "toidone<esc>"
     });
-    expect(tRes.doc).toBe("heldonelo world");
+    expect(tRes.doc).toBe("donehello world");
 
     // F - inclusive forward extend
     const fExtend = runKakouneFixture({
       in: "abc def ghi",
       cmd: "wFi"
     });
-    expect(fExtend.selectionRanges).toEqual([{ anchor: 0, head: 10 }]);
+    expect(fExtend.selectionRanges).toEqual([{ anchor: 0, head: 11 }]);
 
     // T - exclusive forward extend
     const tExtend = runKakouneFixture({
       in: "abc def ghi",
       cmd: "wTh"
     });
-    expect(tExtend.selectionRanges).toEqual([{ anchor: 0, head: 8 }]);
+    expect(tExtend.selectionRanges).toEqual([{ anchor: 0, head: 9 }]);
 
     // <a-f> - inclusive backward select
     const afRes = runKakouneFixture({
       in: "hello world",
       cmd: "ll<a-f>e"
     });
-    expect(afRes.selectionRanges).toEqual([{ anchor: 2, head: 1 }]);
+    expect(afRes.selectionRanges).toEqual([{ anchor: 3, head: 1 }]);
 
     // <a-t> - exclusive backward select
     const atRes = runKakouneFixture({
       in: "hello world",
       cmd: "lll<a-t>h"
     });
-    expect(atRes.selectionRanges).toEqual([{ anchor: 3, head: 1 }]);
+    expect(atRes.selectionRanges).toEqual([{ anchor: 4, head: 1 }]);
 
     // <a-F> - inclusive backward extend
     const afExtend = runKakouneFixture({
       in: "hello world",
       cmd: "lll<a-F>h"
     });
-    expect(afExtend.selectionRanges).toEqual([{ anchor: 3, head: 0 }]);
+    expect(afExtend.selectionRanges).toEqual([{ anchor: 4, head: 0 }]);
   });
 
   it("repeats last character find and object select via <a-.>", () => {
@@ -358,8 +358,8 @@ describe("kakoune parity probe helpers", () => {
       in: "this is the first line\nthis is the second line",
       cmd: "fl<a-.>"
     });
-    // First 'l' is at 18 (1.19), second 'l' is at 42 (2.20)
-    expect(findRepeat.selectionRanges).toEqual([{ anchor: 18, head: 42 }]);
+    // First 'l' is at 18 (1.19), second 'l' is at 42 (2.20) and selected
+    expect(findRepeat.selectionRanges).toEqual([{ anchor: 18, head: 43 }]);
 
     // Repeat paragraph selection (matching Kakoune repeat-end-paragraph fixture)
     const paraRepeat = runKakouneFixture({

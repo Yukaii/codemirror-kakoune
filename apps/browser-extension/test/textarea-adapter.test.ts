@@ -80,7 +80,7 @@ describe("TextareaAdapter with kakoune-core-js", () => {
     expect(adapter.getSelections()).toEqual([{ anchor: 2, head: 2 }]);
 
     extendRight(adapter, 3);
-    expect(adapter.getSelections()).toEqual([{ anchor: 2, head: 5 }]);
+    expect(adapter.getSelections()).toEqual([{ anchor: 2, head: 6 }]);
   });
 
   it("handles word motions (w, b, e, W, B, E)", () => {

@@ -37,6 +37,7 @@ import {
   selectWordBackward,
   selectWordEnd,
   selectWordForward,
+  normalizeKeyStroke,
   parseKakrc,
   type EditorHost,
   type KakouneBinding,
@@ -125,7 +126,7 @@ describe("portable motion commands", () => {
     selectWordForward(editor, 2);
     expect(editor.getSelections()).toEqual([{ anchor: 6, head: 11 }]);
     selectWordBackward(editor);
-    expect(editor.getSelections()).toEqual([{ anchor: 11, head: 6 }]);
+    expect(editor.getSelections()).toEqual([{ anchor: 10, head: 6 }]);
     editor.setSelections([{ anchor: 0, head: 0 }]);
     selectWordEnd(editor);
     expect(editor.getSelections()).toEqual([{ anchor: 0, head: 5 }]);
@@ -150,10 +151,10 @@ describe("portable motion commands", () => {
     const editor = new MemoryEditor("alpha beta\ngamma", [{ anchor: 2, head: 2 }]);
 
     extendRight(editor, 2);
-    expect(editor.getSelections()).toEqual([{ anchor: 2, head: 4 }]);
+    expect(editor.getSelections()).toEqual([{ anchor: 2, head: 5 }]);
     extendLeft(editor);
     extendDown(editor);
-    expect(editor.getSelections()).toEqual([{ anchor: 2, head: 14 }]);
+    expect(editor.getSelections()).toEqual([{ anchor: 2, head: 15 }]);
     extendUp(editor);
     extendLineEnd(editor);
     expect(editor.getSelections()).toEqual([{ anchor: 2, head: 10 }]);
@@ -162,16 +163,16 @@ describe("portable motion commands", () => {
     extendWordForward(editor, 2);
     expect(editor.getSelections()).toEqual([{ anchor: 0, head: 11 }]);
     extendWordBackward(editor);
-    expect(editor.getSelections()).toEqual([{ anchor: 0, head: 6 }]);
+    expect(editor.getSelections()).toEqual([{ anchor: 0, head: 7 }]);
   });
 
   it("extends to counted lines and document boundaries", () => {
     const editor = new MemoryEditor("one\ntwo\nthree", [{ anchor: 5, head: 5 }]);
 
     extendToLine(editor, 3);
-    expect(editor.getSelections()).toEqual([{ anchor: 5, head: 8 }]);
+    expect(editor.getSelections()).toEqual([{ anchor: 5, head: 9 }]);
     extendDocumentStart(editor);
-    expect(editor.getSelections()).toEqual([{ anchor: 5, head: 0 }]);
+    expect(editor.getSelections()).toEqual([{ anchor: 6, head: 0 }]);
     extendDocumentEnd(editor);
     expect(editor.getSelections()).toEqual([{ anchor: 5, head: 13 }]);
   });
@@ -312,6 +313,43 @@ describe("KakouneKeyProcessor", () => {
     expect(processor.handle("select", "x", editor)).toBe(true);
     expect(calls).toEqual(["gg", "f:x"]);
   });
+
+  it("gives a waiting key the next one as it is, even when that one is mapped", () => {
+    const args: Array<string | undefined> = [];
+    const processor = new KakouneKeyProcessor<MemoryEditor>({
+      select: [binding(["f"], (_editor, arg) => {
+        args.push(arg);
+        return true;
+      })],
+      insert: []
+    });
+    processor.setNormalMappings(new Map([["x", ["f", "y"]]]));
+    const editor = new MemoryEditor("");
+
+    for (const key of ["f", "x", "x"]) processor.handle("select", key, editor);
+    expect(args).toEqual(["x", "y"]);
+  });
+});
+
+describe("cursors after a forward selection", () => {
+  it("starts motions from the last selected character", () => {
+    const editor = new MemoryEditor("one\ntwo\nthree", [{ anchor: 0, head: 4 }]);
+    moveDown(editor);
+    expect(editor.getSelections()).toEqual([{ anchor: 7, head: 7 }]);
+  });
+
+  it("does not stop inside a surrogate pair", () => {
+    const editor = new MemoryEditor("a👍b", [{ anchor: 0, head: 3 }]);
+    reduceToCursor(editor);
+    expect(editor.getSelections()).toEqual([{ anchor: 1, head: 1 }]);
+  });
+
+  it("inserts before a selection without keeping it selected", () => {
+    const editor = new MemoryEditor("one two", [{ anchor: 0, head: 3 }, { anchor: 7, head: 4 }]);
+    enterInsert(editor);
+    expect(editor.getSelections()).toEqual([{ anchor: 0, head: 0 }, { anchor: 4, head: 4 }]);
+    expect(editor.getMode()).toBe("insert");
+  });
 });
 
 describe("KakounePromptController", () => {
@@ -429,7 +467,7 @@ describe("KakounePromptController", () => {
     expect(editor.getSelections()).toEqual([{ anchor: 0, head: 4, linewise: undefined }]);
 
     reduceToCursor(editor);
-    expect(editor.getSelections()).toEqual([{ anchor: 4, head: 4 }]);
+    expect(editor.getSelections()).toEqual([{ anchor: 3, head: 3 }]);
   });
 
   it("parses and executes kakrc mappings and user modes", () => {
@@ -464,5 +502,20 @@ describe("KakounePromptController", () => {
 
     clearOtherSelections(editor);
     expect(editor.getSelections()).toEqual([{ anchor: 2, head: 3 }]);
+  });
+});
+
+describe("normalizeKeyStroke", () => {
+  const stroke = (init: Partial<KeyboardEvent>) => normalizeKeyStroke({ code: "", ...init } as KeyboardEvent);
+
+  it("keeps Shift in Alt+letter only", () => {
+    expect(stroke({ key: "u", code: "KeyU", altKey: true })).toBe("<A-u>");
+    expect(stroke({ key: "U", code: "KeyU", altKey: true, shiftKey: true })).toBe("<A-U>");
+    // What macOS reports for Option+U and Option+Shift+J.
+    expect(stroke({ key: "Dead", code: "KeyU", altKey: true, shiftKey: true })).toBe("<A-U>");
+    expect(stroke({ key: "Ô", code: "KeyJ", altKey: true, shiftKey: true })).toBe("<A-J>");
+    expect(stroke({ key: "A", code: "KeyA", altKey: true })).toBe("<A-a>"); // Caps Lock
+    expect(stroke({ key: "O", code: "KeyO", ctrlKey: true, shiftKey: true })).toBe("<C-o>");
+    expect(stroke({ key: ":", code: "Semicolon", altKey: true, shiftKey: true })).toBe("<A-:>");
   });
 });

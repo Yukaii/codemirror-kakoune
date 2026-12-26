@@ -50,7 +50,8 @@ import {
   setMode,
   undoEdit,
   yankSelection,
-  rangeTo,
+  lastCharacter,
+  selectedTo,
   rangeFrom,
   type KakouneBinding,
   type KakouneMode,
@@ -69,11 +70,21 @@ function bind<T extends EditorHost>(
 function pasteAfter(editor: EditorHost): boolean {
   const text = editor.getRegister();
   if (!text) return false;
+  const doc = editor.getDoc();
   const selections = editor.getSelections();
   for (let i = selections.length - 1; i >= 0; i--) {
     const range = selections[i];
-    const pos = rangeTo(range);
-    editor.replaceRange(pos, pos, text);
+    if (!text.endsWith("\n")) {
+      const pos = selectedTo(doc, range);
+      editor.replaceRange(pos, pos, text);
+      continue;
+    }
+    const { to } = editor.lineAt(lastCharacter(doc, range));
+    if (to < doc.length) {
+      editor.replaceRange(to + 1, to + 1, text);
+    } else {
+      editor.replaceRange(to, to, `\n${text.slice(0, -1)}`);
+    }
   }
   return true;
 }
@@ -84,7 +95,8 @@ function pasteBefore(editor: EditorHost): boolean {
   const selections = editor.getSelections();
   for (let i = selections.length - 1; i >= 0; i--) {
     const range = selections[i];
-    const pos = rangeFrom(range);
+    const from = rangeFrom(range);
+    const pos = text.endsWith("\n") ? editor.lineAt(from).from : from;
     editor.replaceRange(pos, pos, text);
   }
   return true;

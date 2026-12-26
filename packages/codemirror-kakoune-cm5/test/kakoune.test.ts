@@ -107,19 +107,16 @@ describe("CM5 normal-mode input isolation", () => {
 
 describe("CM5 extend motions", () => {
   it.each([
-    ["H", { line: 0, ch: 2 }, { line: 0, ch: 1 }],
-    ["L", { line: 0, ch: 1 }, { line: 0, ch: 2 }],
-    ["J", { line: 0, ch: 1 }, { line: 1, ch: 1 }],
-    ["K", { line: 1, ch: 1 }, { line: 0, ch: 1 }]
-  ] as const)("extends with %s while keeping the original anchor", (key, start, expectedHead) => {
+    ["H", { line: 0, ch: 2 }, "bc"],
+    ["L", { line: 0, ch: 1 }, "bc"],
+    ["J", { line: 0, ch: 1 }, "bc\nde"],
+    ["K", { line: 1, ch: 1 }, "bc\nde"]
+  ] as const)("extends with %s from the character under the cursor to the one it moves to", (key, start, expected) => {
     const editor = createEditor("abc\ndef");
     editor.setCursor(start);
 
     expect(dispatchKey(editor, key).defaultPrevented).toBe(true);
-
-    const selection = editor.listSelections()[0];
-    expect(selection.anchor).toEqual(start);
-    expect(selection.head).toEqual(expectedHead);
+    expect(editor.getSelection()).toBe(expected);
   });
 
   it.each([
@@ -143,7 +140,7 @@ describe("CM5 extend motions", () => {
     expect(dispatchKey(editor, "B").defaultPrevented).toBe(true);
 
     const selection = editor.listSelections()[0];
-    expect(selection.anchor).toEqual({ line: 0, ch: 4 });
+    expect(selection.anchor).toEqual({ line: 0, ch: 5 });
     expect(selection.head).toEqual({ line: 0, ch: 0 });
   });
 
@@ -156,21 +153,19 @@ describe("CM5 extend motions", () => {
 
     const selection = editor.listSelections()[0];
     expect(selection.anchor).toEqual({ line: 0, ch: 1 });
-    expect(selection.head).toEqual({ line: 0, ch: 4 });
+    expect(selection.head).toEqual({ line: 0, ch: 5 });
   });
 
   it.each([
-    ["h", { line: 0, ch: 0 }],
-    ["l", { line: 0, ch: 5 }]
-  ] as const)("extends to the line boundary with Alt-%s", (key, expectedHead) => {
+    ["h", "alp"],
+    ["l", "pha"]
+  ] as const)("extends to the line boundary with Alt-%s", (key, expected) => {
     const editor = createEditor("alpha");
     editor.setCursor({ line: 0, ch: 2 });
 
     dispatchKey(editor, key, { altKey: true });
 
-    const selection = editor.listSelections()[0];
-    expect(selection.anchor).toEqual({ line: 0, ch: 2 });
-    expect(selection.head).toEqual(expectedHead);
+    expect(editor.getSelection()).toBe(expected);
   });
 });
 
@@ -195,7 +190,8 @@ describe("CM5 G-prefix motions", () => {
     expect(dispatchKey(editor, key).defaultPrevented).toBe(true);
 
     const selection = editor.listSelections()[0];
-    expect(selection.anchor).toEqual(start);
+    // The character at `start` is selected in both directions.
+    expect(selection.anchor).toEqual({ line: 1, ch: "lLjJ".includes(key) ? 1 : 2 });
     expect(selection.head).toEqual(expectedHead);
   });
 
@@ -209,7 +205,7 @@ describe("CM5 G-prefix motions", () => {
 
     const selection = editor.listSelections()[0];
     expect(selection.anchor).toEqual(start);
-    expect(selection.head).toEqual({ line: 2, ch: 0 });
+    expect(selection.head).toEqual({ line: 2, ch: 1 });
   });
 
   it("advertises every g and G prefix completion", () => {
@@ -342,9 +338,9 @@ describe("CM5 advertised key audit", () => {
 
   it.each([
     ["0", [], { line: 1, ch: 0 }],
-    ["$", [], { line: 1, ch: 3 }],
+    ["$", [], { line: 1, ch: 2 }],
     ["g h", ["g", "h"], { line: 1, ch: 0 }],
-    ["g l", ["g", "l"], { line: 1, ch: 3 }],
+    ["g l", ["g", "l"], { line: 1, ch: 2 }],
     ["g k", ["g", "k"], { line: 0, ch: 0 }],
     ["g j", ["g", "j"], { line: 2, ch: 5 }],
     ["g g", ["g", "g"], { line: 0, ch: 0 }]
@@ -435,6 +431,64 @@ describe("CM5 advertised key audit", () => {
     dispatchKey(editor, "d");
 
     expect(editor.getValue()).toBe("alpha");
+  });
+
+  it("inserts before a selection with i, without replacing it", () => {
+    const editor = createEditor("one two");
+
+    dispatchKey(editor, "w");
+    dispatchKey(editor, "i");
+    editor.replaceSelection("X", undefined, "+input");
+
+    expect(editor.getValue()).toBe("Xone two");
+  });
+
+  // Checked with Kakoune 2026.05.21.
+  it.each([
+    ["JAX", "one\ntwoX\nthree\n"], ["JjiX", "one\ntwo\nXthree\n"], ["LliX", "onXe\ntwo\nthree\n"], ["JghiX", "one\nXtwo\nthree\n"],
+    ["JIX", "Xone\ntwo\nthree\n"], ["xoX", "one\nX\ntwo\nthree\n"], ["xOX", "X\none\ntwo\nthree\n"], ["Ld", "e\ntwo\nthree\n"], ["jjxd", "one\ntwo\n"]
+  ])("%s", (keys, expected) => {
+    const editor = createEditor("one\ntwo\nthree\n");
+    for (const key of keys) {
+      if (key === "X") editor.replaceSelection("X", undefined, "+input");
+      else dispatchKey(editor, key);
+    }
+    expect(editor.getValue()).toBe(expected);
+  });
+
+  it.each([["ld", "ab"], ["llhd", "ab"], ["Ld", "b"], ["lH~", "A👍b"]])("%s does not split an emoji", (keys, expected) => {
+    const editor = createEditor("a👍b");
+    for (const key of keys) dispatchKey(editor, key);
+    expect(editor.getValue()).toBe(expected);
+  });
+
+  it.each([
+    ["one\n\ntwo\n", "jbd", "\n\ntwo\n"], ["one\n  two\n", "jbd", "\n  two\n"],
+    ["one two\n", "JKd", "ne two\n"], ["one\ntwo\nthree\n", "jxKJd", "one\nthree\n"],
+    ["one two\nthree\n", "glBd", "one \nthree\n"]
+  ])("%j, %s: b, J, K and gl select what they do in Kakoune", (doc, keys, expected) => {
+    const editor = createEditor(doc);
+    for (const key of keys) dispatchKey(editor, key);
+    expect(editor.getValue()).toBe(expected);
+  });
+
+  it.each([["o", { line: 1, ch: 0 }, { line: 2, ch: 0 }], ["O", { line: 2, ch: 0 }, { line: 3, ch: 0 }]])(
+    "keeps the selected line when Alt-%s adds an empty one",
+    (key, anchor, head) => {
+      const editor = createEditor("one\ntwo\nthree\n");
+      for (const each of "jx") dispatchKey(editor, each);
+      dispatchKey(editor, key, { altKey: true, shiftKey: key === "O" });
+      expect(editor.listSelections()[0]).toMatchObject({ anchor, head });
+    }
+  );
+
+  it("moves down one line after selecting a line", () => {
+    const editor = createEditor("one\ntwo\nthree");
+
+    dispatchKey(editor, "x");
+    dispatchKey(editor, "j");
+
+    expect(editor.getCursor()).toMatchObject({ line: 1 });
   });
 
   it("yanks without editing and supports u/U history", () => {

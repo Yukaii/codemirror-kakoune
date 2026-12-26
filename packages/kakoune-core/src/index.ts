@@ -9,6 +9,13 @@ export type {
 export { isEmptyRange, rangeFrom, rangeTo } from "./types.js";
 export {
   clamp,
+  characterStart,
+  characterEnd,
+  cursorStart,
+  lastCharacter,
+  selectedTo,
+  characterRange,
+  extendTo,
   isWordChar,
   getCharClass,
   isAtWordEnd,

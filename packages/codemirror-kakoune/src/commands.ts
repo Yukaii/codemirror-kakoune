@@ -1,4 +1,4 @@
-import { EditorSelection, type SelectionRange } from "@codemirror/state";
+import { EditorSelection, type SelectionRange, type Text } from "@codemirror/state";
 import { redo, undo, isolateHistory } from "@codemirror/commands";
 import { EditorView } from "@codemirror/view";
 import type { KakouneBinding } from "./keys.js";
@@ -12,9 +12,20 @@ import {
   moveLineStart,
   moveRight,
   moveUp,
-  moveWordBackwardRange as coreWordBackward,
-  moveWordEndRange as coreWordEnd,
-  moveWordForwardRange as coreWordForward,
+  extendDocumentEnd,
+  extendDocumentStart,
+  extendDown,
+  extendLeft,
+  extendLineEnd,
+  extendLineStart,
+  extendRight,
+  extendTo,
+  extendToLine,
+  extendUp,
+  extendWordBackward,
+  extendWordEnd,
+  extendWordForward,
+  selectLine as coreSelectLine,
   selectWordBackward,
   selectWordEnd,
   selectWordForward,
@@ -26,11 +37,16 @@ import {
   trimSelections,
   addEmptyLineBelow,
   addEmptyLineAbove,
+  characterEnd,
+  characterRange,
+  characterStart,
+  cursorStart,
   ensureForwardDirection
 } from "kakoune-core-js";
 import { withAdapter } from "./adapter.js";
 import { getSearchQuery, SearchQuery, findNext, findPrevious, setSearchQuery } from "@codemirror/search";
 import {
+  historyLimit,
   kakouneStateField,
   kakouneSelectionTypeField,
   setKakouneCommandErrorEffect,
@@ -90,6 +106,7 @@ function pushJumpState(jumpState: KakouneJumpState, snapshot: KakouneJumpEntry):
   let entries = jumpState.entries.slice(0, Math.min(jumpState.entries.length, jumpState.currentIndex + 1));
   entries = entries.filter(entry => !sameJumpEntry(entry, snapshot));
   entries.push(snapshot);
+  entries = entries.slice(-historyLimit);
   return { entries, currentIndex: entries.length };
 }
 
@@ -321,29 +338,6 @@ function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));
 }
 
-function moveLineColumn(view: EditorView, range: SelectionRange, delta: number): number {
-  const state = view.state;
-  const doc = state.doc;
-  const pos = range.head;
-  const line = doc.lineAt(pos);
-  const column = pos - line.from;
-  const nextLineNumber = clamp(line.number + delta, 1, doc.lines);
-  const nextLine = doc.line(nextLineNumber);
-  return clamp(nextLine.from + column, nextLine.from, nextLine.to);
-}
-
-function moveWordForwardRange(view: EditorView, range: SelectionRange): { anchor: number, head: number } {
-  return coreWordForward(view.state.doc.toString(), { anchor: range.anchor, head: range.head });
-}
-
-function moveWordBackwardRange(view: EditorView, range: SelectionRange): { anchor: number, head: number } {
-  return coreWordBackward(view.state.doc.toString(), { anchor: range.anchor, head: range.head });
-}
-
-function moveWordEndRange(view: EditorView, range: SelectionRange): { anchor: number, head: number } {
-  return coreWordEnd(view.state.doc.toString(), { anchor: range.anchor, head: range.head });
-}
-
 function setMode(view: EditorView, mode: KakouneMode, preserveReplaceAnchors: boolean = false): boolean {
   view.dispatch({
     effects: [
@@ -368,47 +362,61 @@ function moveSelections(view: EditorView, mapper: (range: SelectionRange) => num
   return true;
 }
 
+/** Where the selected text ends. A cursor selects the character after it. */
+function selectedTo(doc: Text, range: SelectionRange): number {
+  return range.empty ? range.from + characterEnd(doc.sliceString(range.from, range.from + 2), 0) : range.to;
+}
+
 function collectSelectionTexts(state: EditorView["state"], isLine: boolean): string[] {
   return state.selection.ranges.map(range => {
-    const from = Math.min(range.from, range.to);
-    const to = range.empty ? Math.min(state.doc.length, from + 1) : Math.max(range.from, range.to);
-    const adjustedTo = isLine && to < state.doc.length ? to + 1 : to;
-    const text = state.doc.sliceString(from, adjustedTo);
+    const text = state.sliceDoc(range.from, selectedTo(state.doc, range));
+    // The last line of a document may have no line break to select.
     return isLine && !text.endsWith("\n") ? `${text}\n` : text;
   });
 }
 
-function extendSelections(view: EditorView, mapper: (range: SelectionRange) => number, count: number = 1): boolean {
-  const ranges = view.state.selection.ranges.map(range => {
-    let head = range.head;
-    for (let i = 0; i < count; i++) {
-      head = mapper(EditorSelection.range(range.anchor, head));
-    }
-    return EditorSelection.range(range.anchor, head);
-  });
-  view.dispatch({
-    selection: EditorSelection.create(ranges, view.state.selection.mainIndex),
-    scrollIntoView: true
-  });
+const namedCharacters: Record<string, string> = {
+  "<Enter>": "\n",
+  "<ret>": "\n",
+  "<Space>": " ",
+  "<Tab>": "\t",
+  "<lt>": "<",
+  "<gt>": ">"
+};
+
+/** The character a key stands for, or `null` for keys such as `<Left>`. */
+function keyToCharacter(key: string): string | null {
+  return namedCharacters[key] ?? (/^<.+>$/.test(key) ? null : key);
+}
+
+/** Replaces every selected character with the one of `key`, like Kakoune's `r`. */
+function replaceCharacters(view: EditorView, key: string): boolean {
+  const character = keyToCharacter(key);
+  if (character === null) {
+    return true;
+  }
+
+  const { state } = view;
+  view.dispatch(state.changeByRange(range => {
+    const to = selectedTo(state.doc, range);
+    const insert = character.repeat([...state.sliceDoc(range.from, to)].length);
+    const end = range.from + insert.length;
+    return {
+      changes: { from: range.from, to, insert },
+      range: range.empty
+        ? EditorSelection.cursor(range.from)
+        : range.head > range.anchor
+          ? EditorSelection.range(range.from, end)
+          : EditorSelection.range(end, range.from)
+    };
+  }));
   return true;
 }
 
 function moveToFind(view: EditorView, kind: KakouneFindKind, key: string, count: number = 1): boolean {
-  if (key === "<esc>" || key === "<Esc>") {
+  const targetChar = keyToCharacter(key);
+  if (targetChar === null) {
     return true;
-  }
-
-  let targetChar = key;
-  if (key === "<Enter>" || key === "<ret>" || key === "<ret\b>") {
-    targetChar = "\n";
-  } else if (key === "<Space>") {
-    targetChar = " ";
-  } else if (key === "<Tab>") {
-    targetChar = "\t";
-  } else if (key === "<lt>") {
-    targetChar = "<";
-  } else if (key === "<gt>") {
-    targetChar = ">";
   }
 
   const backwards =
@@ -439,7 +447,8 @@ function moveToFind(view: EditorView, kind: KakouneFindKind, key: string, count:
 
   const doc = view.state.doc.toString();
   const result = view.state.changeByRange(range => {
-    let searchPos = backwards ? range.head - 1 : range.head + 1;
+    const cursor = cursorStart(doc, range);
+    let searchPos = backwards ? cursor - 1 : cursor + 1;
     let found = -1;
 
     for (let c = 0; c < count; c++) {
@@ -466,16 +475,10 @@ function moveToFind(view: EditorView, kind: KakouneFindKind, key: string, count:
       return { range };
     }
 
-    const targetIndex = inclusive
-      ? found
-      : backwards
-        ? Math.min(doc.length, found + 1)
-        : Math.max(0, found - 1);
-
-    const anchor = extend ? range.anchor : range.head;
-    return {
-      range: EditorSelection.range(anchor, targetIndex)
-    };
+    // Both ends of the new selection are characters, and both are selected.
+    const target = inclusive ? found : backwards ? characterEnd(doc, found) : characterStart(doc, found);
+    const { anchor, head } = extend ? extendTo(doc, range, target) : characterRange(doc, cursor, target);
+    return { range: EditorSelection.range(anchor, head) };
   });
 
   view.dispatch({
@@ -595,7 +598,21 @@ function executeSimplePipeCommand(input: string, command: string): string {
   return input;
 }
 
+/**
+ * An edit over a whole selection leaves its end before its start, around text
+ * nobody selected. Makes such a selection a cursor.
+ */
+export function dropReplacedSelections(view: EditorView): void {
+  const { ranges, mainIndex } = view.state.selection;
+  if (ranges.some(range => range.from > range.to)) {
+    view.dispatch({
+      selection: EditorSelection.create(ranges.map(range => range.from > range.to ? EditorSelection.cursor(range.to) : range), mainIndex)
+    });
+  }
+}
+
 export function commitPipePrompt(view: EditorView): boolean {
+  dropReplacedSelections(view);
   const kakoune = view.state.field(kakouneStateField);
   const prompt = kakoune.pipePrompt;
   if (!prompt) {
@@ -731,8 +748,7 @@ export function gotoBufferEnd(view: EditorView): boolean {
  * Extends selection to document end (`Ge`).
  */
 export function extendGotoBufferEnd(view: EditorView): boolean {
-  const docLen = view.state.doc.length;
-  return extendSelections(view, () => docLen);
+  return withAdapter(view, extendDocumentEnd);
 }
 
 /** Deletes the last character from the active pipe prompt. */
@@ -970,8 +986,8 @@ function alignSelections(view: EditorView): boolean {
   // Calculate visual column for each selection's anchor / start position
   const tabstop = 4; // Use 4-column tabstop if tabs are present, matching standard editor configuration
   const visualCols = ranges.map(range => {
-    const line = state.doc.lineAt(range.head);
-    const prefix = state.doc.sliceString(line.from, Math.min(range.from, range.to));
+    const line = state.doc.lineAt(range.from);
+    const prefix = state.doc.sliceString(line.from, range.from);
     let col = 0;
     for (let i = 0; i < prefix.length; i += 1) {
       if (prefix[i] === "\t") {
@@ -1145,7 +1161,8 @@ function trimSelectionsWhitespace(view: EditorView): boolean {
 }
 
 function reduceSelectionsToCursor(view: EditorView): boolean {
-  const ranges = view.state.selection.ranges.map(range => EditorSelection.cursor(range.head));
+  const doc = view.state.doc.toString();
+  const ranges = view.state.selection.ranges.map(range => EditorSelection.cursor(cursorStart(doc, range)));
   view.dispatch({
     selection: EditorSelection.create(ranges, ranges.length - 1),
     scrollIntoView: true
@@ -1160,6 +1177,7 @@ function flipSelections(view: EditorView): boolean {
   );
   view.dispatch({
     selection: EditorSelection.create(ranges, state.selection.mainIndex),
+    effects: setKakouneSelectionTypeEffect.of(state.field(kakouneSelectionTypeField)),
     scrollIntoView: true
   });
   return true;
@@ -1271,10 +1289,6 @@ function findEnclosingWord(doc: string, pos: number, isWORD: boolean): { start: 
   const isWordChar = (char: string) => isWORD ? /\S/.test(char) : /[\p{L}\p{N}_]/u.test(char);
 
   let start = pos;
-  if (start < doc.length && !isWordChar(doc[start]) && start > 0 && isWordChar(doc[start - 1])) {
-    start--;
-  }
-
   if (start >= doc.length || !isWordChar(doc[start])) {
     return null;
   }
@@ -1293,10 +1307,6 @@ function findEnclosingNumber(doc: string, pos: number): { start: number; end: nu
   const isDigit = (char: string) => /\d/.test(char);
 
   let start = pos;
-  if (start < doc.length && !isDigit(doc[start]) && start > 0 && isDigit(doc[start - 1])) {
-    start--;
-  }
-
   if (start >= doc.length || !isDigit(doc[start])) {
     return null;
   }
@@ -1566,10 +1576,10 @@ function moveToSurroundingObject(
   count: number = 1
 ): boolean {
   const doc = view.state.doc.toString();
-  const mapper = (range: SelectionRange): number => {
-    const result = getObjectRange(doc, range.head, objectKey, direction);
+  const move = (pos: number): number | null => {
+    const result = getObjectRange(doc, pos, objectKey, direction);
     if (!result) {
-      return range.head;
+      return null;
     }
     
     let startIdx = result.start;
@@ -1606,11 +1616,32 @@ function moveToSurroundingObject(
     ]
   });
 
-  if (extend) {
-    return extendSelections(view, mapper, count);
-  } else {
-    return moveSelections(view, mapper, count);
-  }
+  const ranges = view.state.selection.ranges.map(range => {
+    let pos = cursorStart(doc, range);
+    // From the bracket that ends an object, go on to the end of the one around it.
+    if (direction === "end" && !range.empty && doc[pos] === bracketPairs[objectKey]?.close) {
+      pos += 1;
+    }
+    let target: number | null = null;
+    for (let i = 0; i < count; i += 1) {
+      const next = move(pos);
+      if (next === null) break;
+      target = pos = next;
+    }
+    if (!extend) {
+      return EditorSelection.cursor(pos);
+    }
+    if (target === null) {
+      return range;
+    }
+    const { anchor, head } = extendTo(doc, range, direction === "end" ? characterStart(doc, target) : target);
+    return EditorSelection.range(anchor, head);
+  });
+  view.dispatch({
+    selection: EditorSelection.create(ranges, view.state.selection.mainIndex),
+    scrollIntoView: true
+  });
+  return true;
 }
 
 function selectSurroundingObject(
@@ -1627,7 +1658,7 @@ function selectSurroundingObject(
 
   const ranges: SelectionRange[] = [];
   for (const range of state.selection.ranges) {
-    const pos = range.empty ? range.head : Math.min(range.anchor, range.head);
+    const pos = cursorStart(doc, range);
     const result = getObjectRange(doc, pos, objectKey, "start");
     if (!result) {
       continue;
@@ -1681,20 +1712,6 @@ function jumpToLine(view: EditorView, lineNum: number): boolean {
   view.dispatch({
     selection: EditorSelection.cursor(pos),
     effects: setKakouneJumpStateEffect.of(jumpState),
-    scrollIntoView: true
-  });
-  return true;
-}
-
-function extendToLine(view: EditorView, lineNum: number): boolean {
-  const doc = view.state.doc;
-  const targetLine = clamp(lineNum, 1, doc.lines);
-  const pos = doc.line(targetLine).from;
-  const ranges = view.state.selection.ranges.map(range =>
-    EditorSelection.range(range.anchor, pos)
-  );
-  view.dispatch({
-    selection: EditorSelection.create(ranges, view.state.selection.mainIndex),
     scrollIntoView: true
   });
   return true;
@@ -1913,6 +1930,7 @@ export function cancelSplitPrompt(view: EditorView): boolean {
  * the next match. Restores the original selection from before the prompt.
  */
 export function commitSearchPrompt(view: EditorView): boolean {
+  dropReplacedSelections(view);
   const prompt = view.state.field(kakouneStateField).searchPrompt;
   if (prompt === null) {
     return false;
@@ -1971,6 +1989,7 @@ export function commitSearchPrompt(view: EditorView): boolean {
 
 /** Commits the select prompt and selects all regex matches in current selections. */
 export function commitSelectPrompt(view: EditorView): boolean {
+  dropReplacedSelections(view);
   const prompt = view.state.field(kakouneStateField).selectPrompt;
   if (prompt === null) {
     return false;
@@ -1988,6 +2007,7 @@ export function commitSelectPrompt(view: EditorView): boolean {
 
 /** Commits the split prompt and splits selections on regex matches. */
 export function commitSplitPrompt(view: EditorView): boolean {
+  dropReplacedSelections(view);
   const prompt = view.state.field(kakouneStateField).splitPrompt;
   if (prompt === null) {
     return false;
@@ -2158,55 +2178,24 @@ function clearMainSelection(view: EditorView): boolean {
 }
 
 function selectLine(view: EditorView): boolean {
-  const state = view.state;
-  const ranges = state.selection.ranges.map(range => {
-    const isForward = range.anchor <= range.head;
-    const fromLine = state.doc.lineAt(Math.min(range.from, range.to));
-    const toPos = Math.max(range.from, range.to);
-    const toLine = state.doc.lineAt(toPos);
-
-    // If already selecting the full line (including newline at toLine.to + 1), expand to include next line
-    const isAlreadyFullLine = range.from === fromLine.from && (
-      (toLine.number < state.doc.lines && toPos === toLine.to + 1) ||
-      (toLine.number === state.doc.lines && toPos === toLine.to)
-    );
-
-    let endLine = toLine;
-    if (isAlreadyFullLine && toLine.number < state.doc.lines) {
-      endLine = state.doc.line(toLine.number + 1);
-    }
-
-    const end = endLine.number < state.doc.lines ? endLine.to + 1 : endLine.to;
-    return isForward
-      ? EditorSelection.range(fromLine.from, end)
-      : EditorSelection.range(end, fromLine.from);
-  });
-
-  view.dispatch({
-    selection: EditorSelection.create(ranges, state.selection.mainIndex),
-    effects: [
-      setKakouneSelectionTypeEffect.of("line"),
-      setKakouneSelectionLinewiseEffect.of(true)
-    ],
-    scrollIntoView: true
-  });
+  withAdapter(view, coreSelectLine);
+  view.dispatch({ effects: setKakouneSelectionLinewiseEffect.of(true) });
   return true;
 }
 
 function deleteSelection(view: EditorView): boolean {
   const state = view.state;
   const isLine = state.field(kakouneSelectionTypeField) === "line";
-  const sourceLinewise = state.field(kakouneStateField).selectionLinewise;
   const deleted = collectSelectionTexts(state, isLine);
   const selectionStarts = state.selection.ranges.map(range => Math.min(range.from, range.to));
 
   const result = state.changeByRange(range => {
-    let from = Math.min(range.from, range.to);
-    let to = range.empty ? Math.min(state.doc.length, from + 1) : Math.max(range.from, range.to);
+    let from = range.from;
+    const to = selectedTo(state.doc, range);
 
     // If deleting a line-wise selection at the end of document where there's no trailing newline,
     // also remove the preceding newline to completely delete the line (reducing total line count).
-    if ((isLine || sourceLinewise) && to >= state.doc.length && from > 0 && state.doc.sliceString(from - 1, from) === "\n") {
+    if (isLine && to >= state.doc.length && from > 0 && state.sliceDoc(from - 1, from) === "\n" && !state.sliceDoc(from).endsWith("\n")) {
       from -= 1;
     }
 
@@ -2227,7 +2216,7 @@ function deleteSelection(view: EditorView): boolean {
     effects: [
       setKakouneRegisterEffect.of(deleted.join("\n")),
       setKakouneRegisterSelectionsEffect.of(deleted.length > 1 ? deleted : null),
-      setKakouneRegisterLinewiseEffect.of(sourceLinewise),
+      setKakouneRegisterLinewiseEffect.of(isLinewise(deleted)),
       setKakouneSelectionLinewiseEffect.of(false),
       setKakouneReplaceInsertAnchorsEffect.of(selectionStarts.map(pos => result.changes.mapPos(pos, 1)))
     ],
@@ -2241,129 +2230,72 @@ function deleteSelection(view: EditorView): boolean {
 function yankSelection(view: EditorView): boolean {
   const state = view.state;
   const isLine = state.field(kakouneSelectionTypeField) === "line";
-  const sourceLinewise = state.field(kakouneStateField).selectionLinewise;
   const selected = collectSelectionTexts(state, isLine);
 
   view.dispatch({
     effects: [
       setKakouneRegisterEffect.of(selected.join("\n")),
       setKakouneRegisterSelectionsEffect.of(selected.length > 1 ? selected : null),
-      setKakouneRegisterLinewiseEffect.of(sourceLinewise),
+      setKakouneRegisterLinewiseEffect.of(isLinewise(selected)),
       setKakouneSelectionLinewiseEffect.of(isLine)
     ]
   });
   return true;
 }
 
-function pasteRegister(view: EditorView, mode: "before" | "after" | "replace" = "after"): boolean {
-  const state = view.state;
-  const kakoune = state.field(kakouneStateField);
-  const registerValues = kakoune.registerSelections ?? (kakoune.register ? [kakoune.register] : []);
-  const linewise = kakoune.registerLinewise;
+type PasteMode = "before" | "after" | "replace";
 
-  if (registerValues.length === 0) {
-    return false;
-  }
+/** Kakoune pastes whole lines when some of the text ends in a line break. */
+function isLinewise(values: string[]): boolean {
+  return values.some(value => value.endsWith("\n"));
+}
 
-  const rangesBefore = state.selection.ranges.map(range => ({
-    anchor: range.anchor,
-    head: range.head,
-    from: range.from,
-    to: range.to,
-    empty: range.empty
-  }));
-  const items = rangesBefore.map((range, index) => {
-    const value = registerValues[index % registerValues.length];
-    const from = Math.min(range.from, range.to);
-    const to = Math.max(range.from, range.to);
-    const insertAt = mode === "before"
-      ? from
-      : mode === "after"
-        ? (range.empty ? Math.min(state.doc.length, range.head + 1) : to)
-        : from;
-    const replaceTo = mode === "replace"
-      ? to
-      : insertAt;
-
-    let insertText = value;
-    if (mode === "replace" && !kakoune.registerLinewise && value.endsWith("\n")) {
-      insertText = value.slice(0, -1);
-    }
-
-    return { from: insertAt, to: replaceTo, insert: insertText };
-  });
-
-  if (linewise && items.length > 0) {
-    const last = items[items.length - 1];
-    if (!last.insert.endsWith("\n")) {
-      last.insert += "\n";
-    }
-  }
-
-  const changes = items
-    .slice()
-    .sort((a, b) => b.from - a.from)
-    .map(item => mode === "replace"
-      ? { from: item.from, to: item.to, insert: item.insert }
-      : { from: item.from, insert: item.insert });
-
+/** Pastes `textFor` each selection: whole lines between lines, other text next to the selection. */
+function paste(view: EditorView, mode: PasteMode, linewise: boolean, textFor: (index: number) => string): boolean {
+  const { doc, selection } = view.state;
   view.dispatch({
-    changes
+    changes: selection.ranges.map((range, index) => {
+      const insert = textFor(index);
+      const to = selectedTo(doc, range);
+      if (mode === "replace") {
+        return { from: range.from, to, insert };
+      }
+      if (!linewise) {
+        return { from: mode === "before" ? range.from : to, insert };
+      }
+      if (mode === "before") {
+        return { from: doc.lineAt(range.from).from, insert };
+      }
+      const line = doc.lineAt(range.empty ? range.from : to - 1);
+      return line.to < doc.length || line.length === 0
+        ? { from: Math.min(doc.length, line.to + 1), insert }
+        // The last line has no line break yet: move the one of the pasted text before it.
+        : { from: line.to, insert: `\n${insert.replace(/\n$/, "")}` };
+    })
   });
   return true;
 }
 
-function pasteAllRegister(view: EditorView, mode: "before" | "after" | "replace"): boolean {
-  const state = view.state;
-  const kakoune = state.field(kakouneStateField);
-  const registerValues = kakoune.registerSelections ?? (kakoune.register ? [kakoune.register] : []);
-  const all = registerValues.filter(value => value.length > 0).join("");
+function registerValues(view: EditorView): string[] {
+  const { registerSelections, register } = view.state.field(kakouneStateField);
+  return registerSelections ?? (register ? [register] : []);
+}
 
-  if (!all) {
-    return false;
-  }
+function pasteRegister(view: EditorView, mode: PasteMode = "after"): boolean {
+  const values = registerValues(view);
+  return values.length > 0 && paste(view, mode, isLinewise(values), index => values[index % values.length]);
+}
 
-  const items = state.selection.ranges.map(range => {
-    const from = Math.min(range.from, range.to);
-    const to = Math.max(range.from, range.to);
-    const insertAt = mode === "before"
-      ? from
-      : mode === "after"
-        ? (kakoune.registerLinewise
-          ? (range.empty ? state.doc.lineAt(range.head).to : to)
-          : (range.empty ? Math.min(state.doc.length, range.head + 1) : to))
-        : from;
-    const replaceTo = mode === "replace"
-      ? (range.empty ? Math.min(state.doc.length, from + 1) : to)
-      : insertAt;
-
-    let insertText = all;
-    if (kakoune.registerLinewise && mode === "after") {
-      if (!insertText.endsWith("\n")) {
-        insertText = insertText + "\n";
-      }
-      if (insertAt === state.doc.length && !state.doc.sliceString(0, insertAt).endsWith("\n")) {
-        insertText = "\n" + insertText;
-      }
-    }
-
-    return { from: insertAt, to: replaceTo, insert: insertText };
-  });
-
-  view.dispatch({
-    changes: items
-      .slice()
-      .sort((a, b) => b.from - a.from)
-      .map(item => mode === "replace"
-        ? { from: item.from, to: item.to, insert: item.insert }
-        : { from: item.from, insert: item.insert })
-  });
-  return true;
+function pasteAllRegister(view: EditorView, mode: PasteMode): boolean {
+  const values = registerValues(view);
+  const all = values.join("");
+  return all !== "" && paste(view, mode, isLinewise(values), () => all);
 }
 
 function openLine(view: EditorView, direction: "above" | "below", count: number = 1): boolean {
   const state = view.state;
-  const line = state.doc.lineAt(state.selection.main.head);
+  const { main } = state.selection;
+  const line = state.doc.lineAt(direction === "above" || main.empty ? main.from : main.to - 1);
   const insertAt = direction === "below" ? line.to : line.from;
   const cursorPositions = Array.from({ length: count }, (_, index) => insertAt + (direction === "below" ? index + 1 : index));
 
@@ -2449,7 +2381,9 @@ function movePosByLines(view: EditorView, pos: number, delta: number): number {
   const column = pos - line.from;
   const nextLineNumber = clamp(line.number + delta, 1, doc.lines);
   const nextLine = doc.line(nextLineNumber);
-  return clamp(nextLine.from + column, nextLine.from, nextLine.to);
+  const next = clamp(nextLine.from + column, nextLine.from, nextLine.to);
+  const isInsideCharacter = /[\uD800-\uDBFF][\uDC00-\uDFFF]/.test(doc.sliceString(Math.max(0, next - 1), next + 1));
+  return next - (isInsideCharacter ? 1 : 0);
 }
 
 export function scrollPageMoveSelections(view: EditorView, direction: 1 | -1, half: boolean, count = 1): boolean {
@@ -2494,11 +2428,11 @@ function buildSelectBindings(): KakouneBinding[] {
     { keys: ["j"], run: (view, _arg, count) => withAdapter(view, editor => moveDown(editor, count ?? 1)), description: "Move down" },
     { keys: ["k"], run: (view, _arg, count) => withAdapter(view, editor => moveUp(editor, count ?? 1)), description: "Move up" },
     { keys: ["w"], run: (view, _arg, count) => withAdapter(view, editor => selectWordForward(editor, count ?? 1)), description: "Move word forward" },
-    { keys: ["W"], run: (view, _arg, count) => extendSelections(view, range => moveWordForwardRange(view, range).head, count ?? 1), description: "Extend word forward" },
+    { keys: ["W"], run: (view, _arg, count) => withAdapter(view, editor => extendWordForward(editor, count ?? 1)), description: "Extend word forward" },
     { keys: ["b"], run: (view, _arg, count) => withAdapter(view, editor => selectWordBackward(editor, count ?? 1)), description: "Move word backward" },
-    { keys: ["B"], run: (view, _arg, count) => extendSelections(view, range => moveWordBackwardRange(view, range).head, count ?? 1), description: "Extend word backward" },
+    { keys: ["B"], run: (view, _arg, count) => withAdapter(view, editor => extendWordBackward(editor, count ?? 1)), description: "Extend word backward" },
     { keys: ["e"], run: (view, _arg, count) => withAdapter(view, editor => selectWordEnd(editor, count ?? 1)), description: "Move to word end" },
-    { keys: ["E"], run: (view, _arg, count) => extendSelections(view, range => moveWordEndRange(view, range).head, count ?? 1), description: "Extend to word end" },
+    { keys: ["E"], run: (view, _arg, count) => withAdapter(view, editor => extendWordEnd(editor, count ?? 1)), description: "Extend to word end" },
     { keys: ["x"], run: view => selectLine(view), description: "Select line" },
     { keys: ["<A-j>"], run: view => withAdapter(view, editor => joinLines(editor, false)), description: "Join lines" },
     { keys: ["<A-J>"], run: view => withAdapter(view, editor => joinLines(editor, true)), description: "Join lines and select spaces" },
@@ -2528,7 +2462,7 @@ function buildSelectBindings(): KakouneBinding[] {
       return false;
     }, description: "Jump to line (with count)" },
     { keys: ["G"], run: (_view, _arg, count) => {
-      if (count !== undefined) return extendToLine(_view, count);
+      if (count !== undefined) return withAdapter(_view, editor => extendToLine(editor, count));
       return false;
     }, description: "Extend to line (with count)" },
     { keys: ["g", "h"], run: view => withAdapter(view, editor => moveLineStart(editor)), description: "Move to line begin" },
@@ -2536,22 +2470,22 @@ function buildSelectBindings(): KakouneBinding[] {
     { keys: ["g", "e"], run: view => gotoBufferEnd(view), description: "Move to buffer end" },
     { keys: ["g", "f"], run: view => gotoFile(view), description: "Go to file" },
     { keys: ["g", "a"], run: view => gotoLastBuffer(view), description: "Go to last buffer" },
-    { keys: ["<A-h>"], run: view => extendSelections(view, range => view.state.doc.lineAt(range.head).from), description: "Extend to line begin" },
-    { keys: ["<A-l>"], run: view => extendSelections(view, range => view.state.doc.lineAt(range.head).to), description: "Extend to line end" },
-    { keys: ["H"], run: (view, _arg, count) => extendSelections(view, range => clamp(range.head - 1, 0, view.state.doc.length), count ?? 1), description: "Extend left" },
-    { keys: ["J"], run: (view, _arg, count) => extendSelections(view, range => moveLineColumn(view, range, 1), count ?? 1), description: "Extend down" },
-    { keys: ["K"], run: (view, _arg, count) => extendSelections(view, range => moveLineColumn(view, range, -1), count ?? 1), description: "Extend up" },
-    { keys: ["L"], run: (view, _arg, count) => extendSelections(view, range => clamp(range.head + 1, 0, view.state.doc.length), count ?? 1), description: "Extend right" },
-    { keys: ["G", "h"], run: view => extendSelections(view, range => view.state.doc.lineAt(range.head).from), description: "Extend to line begin" },
-    { keys: ["G", "H"], run: view => extendSelections(view, range => view.state.doc.lineAt(range.head).from), description: "Extend to line begin" },
-    { keys: ["G", "l"], run: view => extendSelections(view, range => view.state.doc.lineAt(range.head).to), description: "Extend to line end" },
-    { keys: ["G", "L"], run: view => extendSelections(view, range => view.state.doc.lineAt(range.head).to), description: "Extend to line end" },
-    { keys: ["G", "k"], run: view => extendSelections(view, () => 0), description: "Extend to document start" },
-    { keys: ["G", "K"], run: view => extendSelections(view, () => 0), description: "Extend to document start" },
-    { keys: ["G", "j"], run: view => extendSelections(view, () => view.state.doc.length), description: "Extend to document end" },
-    { keys: ["G", "J"], run: view => extendSelections(view, () => view.state.doc.length), description: "Extend to document end" },
-    { keys: ["G", "g"], run: view => extendSelections(view, () => 0), description: "Extend to document start" },
-    { keys: ["G", "G"], run: view => extendSelections(view, () => 0), description: "Extend to document start" },
+    { keys: ["<A-h>"], run: view => withAdapter(view, extendLineStart), description: "Extend to line begin" },
+    { keys: ["<A-l>"], run: view => withAdapter(view, extendLineEnd), description: "Extend to line end" },
+    { keys: ["H"], run: (view, _arg, count) => withAdapter(view, editor => extendLeft(editor, count ?? 1)), description: "Extend left" },
+    { keys: ["J"], run: (view, _arg, count) => withAdapter(view, editor => extendDown(editor, count ?? 1)), description: "Extend down" },
+    { keys: ["K"], run: (view, _arg, count) => withAdapter(view, editor => extendUp(editor, count ?? 1)), description: "Extend up" },
+    { keys: ["L"], run: (view, _arg, count) => withAdapter(view, editor => extendRight(editor, count ?? 1)), description: "Extend right" },
+    { keys: ["G", "h"], run: view => withAdapter(view, extendLineStart), description: "Extend to line begin" },
+    { keys: ["G", "H"], run: view => withAdapter(view, extendLineStart), description: "Extend to line begin" },
+    { keys: ["G", "l"], run: view => withAdapter(view, extendLineEnd), description: "Extend to line end" },
+    { keys: ["G", "L"], run: view => withAdapter(view, extendLineEnd), description: "Extend to line end" },
+    { keys: ["G", "k"], run: view => withAdapter(view, extendDocumentStart), description: "Extend to document start" },
+    { keys: ["G", "K"], run: view => withAdapter(view, extendDocumentStart), description: "Extend to document start" },
+    { keys: ["G", "j"], run: view => withAdapter(view, extendDocumentEnd), description: "Extend to document end" },
+    { keys: ["G", "J"], run: view => withAdapter(view, extendDocumentEnd), description: "Extend to document end" },
+    { keys: ["G", "g"], run: view => withAdapter(view, extendDocumentStart), description: "Extend to document start" },
+    { keys: ["G", "G"], run: view => withAdapter(view, extendDocumentStart), description: "Extend to document start" },
     { keys: ["G", "e"], run: view => extendGotoBufferEnd(view), description: "Extend to buffer end" },
     { keys: ["G", "E"], run: view => extendGotoBufferEnd(view), description: "Extend to buffer end" },
     { keys: ["G", "f"], run: view => extendGotoFile(view), description: "Extend to file" },
@@ -2639,10 +2573,7 @@ function buildSelectBindings(): KakouneBinding[] {
     }, description: "Extend until previous character" },
     { keys: ["<A-.>"], run: (view, _arg, count) => repeatLastSelect(view, count), description: "Repeat last select/find" },
     { keys: ["<a-.>"], run: (view, _arg, count) => repeatLastSelect(view, count), description: "Repeat last select/find" },
-    { keys: ["r"], run: () => {
-      // replace char handled by key processor or command
-      return true;
-    }, description: "Replace character" },
+    { keys: ["r"], run: (view, arg) => arg !== undefined && replaceCharacters(view, arg), description: "Replace character" },
     { keys: ["|"], run: view => {
       view.dispatch({ effects: setKakounePipePromptEffect.of({ text: "", mode: "pipe" }) });
       return true;
@@ -2762,8 +2693,8 @@ export function buildKakouneCommands(): Record<KakouneMode, KakouneBinding[]> {
       { keys: ["<Esc>"], run: view => setMode(view, "select"), description: "Exit insert mode" },
       { keys: ["<Left>"], run: view => moveSelections(view, range => range.empty ? clamp(range.head - 1, 0, view.state.doc.length) : Math.min(range.from, range.to)), description: "Move left" },
       { keys: ["<Right>"], run: view => moveSelections(view, range => range.empty ? clamp(range.head + 1, 0, view.state.doc.length) : Math.max(range.from, range.to)), description: "Move right" },
-      { keys: ["<Up>"], run: view => moveSelections(view, range => moveLineColumn(view, range, -1)), description: "Move up" },
-      { keys: ["<Down>"], run: view => moveSelections(view, range => moveLineColumn(view, range, 1)), description: "Move down" }
+      { keys: ["<Up>"], run: view => withAdapter(view, moveUp), description: "Move up" },
+      { keys: ["<Down>"], run: view => withAdapter(view, moveDown), description: "Move down" }
     ]
   };
 }
