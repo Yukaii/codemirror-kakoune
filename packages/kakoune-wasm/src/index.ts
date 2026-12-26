@@ -13,6 +13,7 @@ export {
   type KakouneLine,
   type KakouneColor,
 } from "./engine.js";
+export type { KakouneHostCommand } from "./host.js";
 export {
   loadKakouneModule,
   withCString,
@@ -29,7 +30,7 @@ export {
   type ShellRequest,
   type ShellResult,
 } from "./module.js";
-export { keyFromEvent, charKey } from "./keys.js";
+export { keyFromEvent, charKey, isTextKey } from "./keys.js";
 export {
   checkKakrc,
   splitKakrc,

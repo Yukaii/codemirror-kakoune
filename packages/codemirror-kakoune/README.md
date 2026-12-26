@@ -75,7 +75,22 @@ new EditorView({
 - Kakoune's undo, registers, macros, `:` commands, regex selections and mappings all work.
   Editors on one engine share registers (yank in one, paste in another).
 - Edits made through CodeMirror (IME, drag and drop, other extensions, `view.dispatch`)
-  are forwarded to Kakoune, so the two stay in sync.
+  are forwarded to Kakoune, so the two stay in sync. The document wins: when a transaction
+  filter changes or drops an edit of Kakoune's, Kakoune's buffer is corrected.
+- In a `readOnly` editor, motions and selections work and edits report "buffer is read-only".
+- An input method composes in insert mode and in prompts. In normal mode its text is ignored.
+  On macOS, Option is Kakoune's Alt in normal mode, dead keys such as Option+i too. Where text is
+  typed, dead keys begin an accent, and Option types `[`, `|`, `@` and the like on keyboards that have
+  them there, but not letters such as å, ø or ß.
+  While a prompt is open, the focus is in a hidden text field inside the editor. To your app the
+  editor stays focused (`view.hasFocus`, `focusChanged`, `blur`), and your key bindings work.
+  At several carets it composes at all of them, with two exceptions that CodeMirror has by itself too:
+  carets one or two characters apart, where only one may get the text, and a main caret at the start of
+  a line or on an empty one, where the first piece of the text stays in front of the rest.
+  Use `@codemirror/view` 6.43.5 or newer for input methods. Older versions, which work otherwise, have
+  these problems: in normal mode, an input method cancelled on an empty line moves the selection a line
+  down, and one used at the end of a line moves the selection too; at several carets at the end of a
+  line or on empty lines, every step of the composed text stays.
 - `kakouneSession(view)?.exec("set-option global indentwidth 2")` runs Kakoune commands;
   `KakouneEngine.load({ config, kakrc, userKakrc })` configures the server. To let users
   bring their own kakrc, see `checkKakrc` and `openKakrcDialog` in
@@ -108,7 +123,120 @@ kakouneWasm({
 `view.state.field(kakouneModeField)` and `view.state.field(kakouneSelectionsField)`
 give the current values at any time.
 
+### Undo, saving and drawing by your app
+
+```ts
+import { history, redo, undo } from "@codemirror/commands";
+import { drawSelection } from "@codemirror/view";
+import { joinKakouneInsertion, kakouneWasm } from "codemirror-kakoune/wasm";
+
+new EditorView({
+  extensions: [
+    kakouneWasm({
+      engine,
+      // `u` and `U` use your history. Any `(view) => boolean` will do, such as
+      // the undo of a collaborative editor.
+      history: { undo, redo },
+      // `:w`, `:q`, `:e`, `:b`... are yours. Return true for what you have done.
+      onCommand: async ({ name, args }, view) => {
+        if (name !== "write") return false; // Kakoune shows an error
+        await save(view.state.doc.toString(), args[0]);
+        return true;
+      },
+      // No selections or cursors from Kakoune's side: CodeMirror's are visible.
+      drawSelection: false,
+    }),
+    history({ joinToEvent: joinKakouneInsertion }),
+    drawSelection(),
+  ],
+});
+```
+
+- **`history`**: without it, `u` is Kakoune's own undo. Its undo tree also holds edits made
+  outside Kakoune, so `u` undoes another person's edit if that came last: set `history` in a
+  collaborative editor. `u`, `U`, `<c-k>` and `<c-j>` are mapped inside Kakoune, so `fu`, `"u`,
+  prompts and insert mode are unaffected; `: kakoune-host undo<ret>` does the same in a kakrc
+  mapping. A `u` inside a kakrc mapping or `execute-keys` is still Kakoune's,
+  and one in a macro runs when the macro is done. A kakrc's own mappings of the four keys have
+  no effect.
+
+  With CodeMirror's `history()`, each normal mode command and each insertion is one step, however
+  long it takes, unless `<c-u>` ends one; what an input method composes is a part of the insertion.
+  An insertion with cursor movements in it (`iab<right>cd<esc>`) is only one with `history({ joinToEvent: joinKakouneInsertion })`, since CodeMirror otherwise starts a new step
+  for a change that doesn't touch the last one. If you have a `joinToEvent` already, return
+  `joinKakouneInsertion(tr, isAdjacent) || yours(tr, isAdjacent)`.
+- **`onCommand`** gets `{ name, force, args }`; `:wq` is a `write` and then a `quit`, if the write
+  was done. Return true for a command that you have done, or a Promise of it, which `:wq` waits
+  for. Anything else, also undefined or a Promise that rejects, shows an error, as for all of these
+  commands without `onCommand`: none is ignored in silence. It also gets the
+  aliases in a user's kakrc, but for those to a name with a `!`
+  ([details](../kakoune-wasm/README.md#embedding)). Kakoune never leaves the editor's buffer
+  (`ga` and `gf` too).
+- **`drawSelection: false`**: `view.state.selection` holds Kakoune's selections as CodeMirror
+  ranges, with carets in insert mode. A forward range ends after the character that Kakoune's
+  cursor is on; `kakouneSelectionsField` has the cursor itself. The editor's
+  `data-kakoune-mode` attribute (`select` or `insert`) helps to style the cursors.
+- **`caretInNormalMode: true`**: Kakoune always selects at least one character, and commands of
+  your app (bold, paste) act on what is selected. With this, a selection of one character is an
+  empty one before it in `view.state.selection`; Kakoune itself, and what it draws, don't change.
+  A single character that your app or the mouse selects stays selected until Kakoune moves.
+- **`syncIndent: true`**: Kakoune's `indentwidth` and `tabstop` follow CodeMirror's `indentUnit`
+  and `tabSize` in this editor, whatever a kakrc sets.
+
+In insert mode, a selection made with the mouse or by your app stays until Kakoune types or moves,
+and typing or pasting replaces it. To type for the user, dispatch a transaction, since
+`kakouneSession(view).keys()` goes to Kakoune as it is. The editor scrolls to the cursor for the
+user's own input only, not for an edit that someone else made.
+
+To change these options later, put `kakouneWasm({ ... })` in a `Compartment` and reconfigure that:
+Kakoune keeps its state. Only `engine`, `bufferName`, `statusParent` and whether there is a
+`renderStatus` need a new start (reconfigure to `[]` first).
+
+`await repairKakouneText(view)` makes Kakoune's text the document's again, if they differ, which they
+never should. It resolves to true if it had to, for you to log. It reads the whole text, so call it
+now and then, such as when the editor is idle. A character that Kakoune can't hold
+([details](../kakoune-wasm/README.md#embedding)) is no difference.
+
+If Kakoune can't be started for an editor, or fails later (which goes for all editors of the engine),
+`onError(error, view)` is called once. The editor is a plain CodeMirror one by then: keys, input
+methods, selections and cursors are CodeMirror's, and `kakouneModeField` is `""`. To go on, reconfigure
+to `[]`, load a new engine, and use that; or put another key map in its place. Without `onError`,
+`EditorView.exceptionSink` gets the error.
+
 ### Key handlers of your own
+
+`onKey` gets each key press before Kakoune, in every mode and in prompts. Return true for a key
+that you handled, and false (or nothing) for one that is Kakoune's. `"skip"` leaves a key to your
+other key handlers and then to the browser, such as Ctrl-C, Ctrl-V and Ctrl-T on Windows and Linux.
+
+```ts
+kakouneWasm({
+  engine,
+  onKey: (event, view) =>
+    event.key === "Enter" && view.state.field(kakouneModeField) === "insert" && continueList(view),
+});
+```
+
+Kakoune takes most keys before your key bindings and those of other extensions. To let these
+have some, run them from `onKey`:
+
+```ts
+import { completionStatus } from "@codemirror/autocomplete";
+import { runScopeHandlers } from "@codemirror/view";
+
+kakouneWasm({
+  engine,
+  onKey: (event, view) => {
+    if (view.state.field(kakouneModeField) !== "insert") return false;
+    // Your bindings for Shift-Enter and Backspace, and for Ctrl-n and Ctrl-p in a completion menu.
+    const isTheirs = completionStatus(view.state) === "active"
+      ? event.ctrlKey || ["ArrowUp", "ArrowDown", "Enter", "Tab", "Escape"].includes(event.key)
+      : event.key === "Backspace" || (event.key === "Enter" && event.shiftKey);
+    // False if nothing is bound to the key; Kakoune gets it then.
+    return isTheirs && runScopeHandlers(view, event, "editor");
+  },
+});
+```
 
 `kakouneWasm()` handles keys at `Prec.highest`, but extensions of equal precedence
 run in config order. If you add Kakoune after your own config (a compartment
@@ -125,6 +253,10 @@ new EditorView({
 });
 // Later: kakouneCompartment.reconfigure(kakouneWasm({ engine }))
 ```
+
+Pasted text goes to Kakoune after the paste handlers of your own and of other extensions had it: one
+that returns true, or calls `preventDefault()`, keeps it (for files and images, say). Dropped text is
+CodeMirror's to insert, as without Kakoune.
 
 `kakouneInput()` does nothing while Kakoune is not active, and keys Kakoune leaves
 (such as Cmd shortcuts on macOS) still reach the handlers after it. A compartment
@@ -152,7 +284,10 @@ plain `background` rule, so set these variables instead:
 | `--kak-default-fg` / `--kak-default-bg` | `CanvasText` / `Canvas` | `default` colors swapped by `+r` (reverse) |
 | `--kak-font` | `monospace` | font of the panel, menus, info boxes and a detached status line |
 | `--kak-line-height` | `1.4` | their line height |
-| `--kak-selection`, `--kak-cursor`, `--kak-cursor-secondary`, `--kak-insert-cursor` | | selections and cursors in the buffer |
+| `--kak-selection` | `rgba(129, 162, 190, 0.3)` | selected text in the buffer |
+| `--kak-cursor` / `--kak-cursor-secondary` | `rgba(197, 200, 198, 0.75)` / `rgba(129, 162, 190, 0.6)` | main and other cursors |
+| `--kak-cursor-fg` | `inherit` | text under a cursor |
+| `--kak-insert-cursor` | `currentColor` | cursors in insert mode |
 
 With `statusParent`, set `--kak-font: inherit` on your bar to use its font.
 

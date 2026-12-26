@@ -13,9 +13,18 @@ export interface EmscriptenFS {
   syncfs(populate: boolean, callback: (err: unknown) => void): void;
   writeFile(path: string, data: string): void;
   readFile(path: string, opts: { encoding: "utf8" }): string;
+  readFile(path: string): Uint8Array;
+  unlink(path: string): void;
   readdir(path: string): string[];
   analyzePath(path: string): { exists: boolean };
   chdir(path: string): void;
+  makedev(major: number, minor: number): number;
+  mkdev(path: string, mode: number, device: number): void;
+  registerDevice(device: number, operations: {
+    open(stream: unknown): void;
+    write(stream: unknown, buffer: Uint8Array, offset: number, length: number): number;
+    close(stream: unknown): void;
+  }): void;
 }
 
 /** The raw Emscripten module. Prefer {@link KakouneEngine} for embedding. */

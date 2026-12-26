@@ -28,17 +28,50 @@ function charFromCode(e: KeyboardEvent): string | undefined {
   return pair && pair[e.shiftKey ? 1 : 0];
 }
 
+const isMac = () => /Mac|iP(hone|ad|od)/.test(navigator.platform);
+
+/** On macOS some browsers report Option as AltGraph, but there it is Kakoune's Alt. */
+const holdsAltGraph = (e: KeyboardEvent) => e.getModifierState("AltGraph") && !isMac();
+
+/**
+ * Whether the key types a character with AltGr, such as "@" with AltGr+Q. On
+ * Windows, Ctrl and Alt are reported as held then.
+ */
+const isAltGraph = (e: KeyboardEvent) => [...e.key].length === 1 && holdsAltGraph(e);
+
+/** Whether the key is a character to type, not a shortcut. */
+export function isTextKey(e: KeyboardEvent): boolean {
+  return [...e.key].length === 1 && !e.metaKey && ((!e.ctrlKey && !e.altKey) || isAltGraph(e));
+}
+
 /** A single typed character, as a key string. */
 export function charKey(ch: string): string {
   return ch === "<" ? "<lt>" : ch;
 }
 
+/** The characters that a key with Option types on a Mac, but for letters: `[`, `|` or `@` on many layouts. */
+const OPTION_CHARS = /^[!-/:-@[-`{-~€]$/;
+
+/**
+ * A character typed with Option on a Mac, on a keyboard that has it only there.
+ * A layout that gives a key the same character with Option as a US keyboard
+ * without it leaves the key to Kakoune.
+ */
+const isOptionChar = (e: KeyboardEvent) =>
+  isMac() && e.altKey && !e.ctrlKey && !e.metaKey && OPTION_CHARS.test(e.key) && e.key !== charFromCode(e);
+
 /**
  * Translate a keydown into a Kakoune key, or undefined when the event should
  * be left to the text input path (plain printable characters, IME, ...).
+ *
+ * On a Mac, Option is both Kakoune's Alt and a way to type characters. With
+ * `text: true`, for when Kakoune takes text, Option with a key that has `[`,
+ * `|`, `@` and the like there is that character. With `text: false`, a dead key
+ * such as Option+i, which would begin an accented letter, is a key with Alt.
  */
-export function keyFromEvent(e: KeyboardEvent): string | undefined {
-  if (e.isComposing || e.key === "Dead" || e.key === "Process") return undefined;
+export function keyFromEvent(e: KeyboardEvent, { text }: { text?: boolean } = {}): string | undefined {
+  if (e.isComposing || e.key === "Process") return undefined;
+  if (e.key === "Dead" && !(text === false && e.altKey && !holdsAltGraph(e))) return undefined;
   if (["Shift", "Control", "Alt", "Meta", "CapsLock"].includes(e.key)) return undefined;
   if (e.metaKey) return undefined; // leave Cmd shortcuts (copy/paste/...) to the browser
 
@@ -47,7 +80,10 @@ export function keyFromEvent(e: KeyboardEvent): string | undefined {
     const mods = (e.ctrlKey ? "c-" : "") + (e.altKey ? "a-" : "") + (e.shiftKey ? "s-" : "");
     return `<${mods}${named}>`;
   }
-  if (!e.ctrlKey && !e.altKey) return undefined; // printable: handled by the input event
+  if ((!e.ctrlKey && !e.altKey) || isAltGraph(e)) return undefined; // printable: handled by the input event
+
+  // Kakoune has no commands on Alt with a digit.
+  if (isOptionChar(e) && (text || (text === false && e.code.startsWith("Digit")))) return charKey(e.key);
 
   let ch = e.altKey ? (charFromCode(e) ?? e.key) : e.key;
   if (ch.length !== 1) return undefined;

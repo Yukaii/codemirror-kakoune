@@ -119,6 +119,93 @@ test("checkKakrc with a shell runs %sh{} instead of commenting it out", { skip }
   assert.match(report.units[1].error, /the VM is gone/);
 });
 
+test("deleting a session's buffer ends the session, and the engine goes on", { skip }, async (t) => {
+  const engine = await KakouneEngine.load({ ...quiet, shell: fakeShell, shellBuild, config: "alias global bd delete-buffer!; alias global W write" });
+  t.after(() => engine.dispose());
+  const asked = [];
+  const open = (text, name) => {
+    const host = { text, exits: 0 };
+    host.session = engine.open({ text, name, onCommand: (c) => void asked.push(c.name), onEvent(e) {
+      if (e.exit !== undefined) host.exits++;
+      if (e.changes) host.text = e.changes[0][2].slice(0, -1);
+    } });
+    return host;
+  };
+  const other = open("theirs", "other.md");
+  const host = open("one", "one.md");
+  await host.session.exec("nop %sh{echo a}");
+  void host.session.keys(":W<ret>");
+  await delay(10);
+  void host.session.keys(":evaluate-commands %sh{echo bd}<ret>");
+  await delay(60);
+  assert.equal(host.exits, 1);
+  assert.deepEqual(asked, ["write", "delete-buffer"]);
+  void other.session.paste("X");
+  void other.session.keys("iY<esc>");
+  await delay(30);
+  assert.equal(other.exits, 0);
+  assert.match(other.text, /X.*Y|Y.*X/);
+});
+
+test("a session that can't be opened closes, and tells the host", { skip }, async (t) => {
+  const engine = await load(t);
+  engine.module._kak_bridge_open = async () => -1;
+  const errors = [];
+  const session = engine.open({ text: "one", onEvent: () => {}, onError: (e) => errors.push(e.message) });
+  await settle(engine);
+  assert.deepEqual(errors, ["Kakoune could not open a session"]);
+  assert.equal(session.isClosed, true);
+});
+
+test("without onError, a session that can't be opened is logged", { skip }, async (t) => {
+  const engine = await load(t);
+  engine.module._kak_bridge_open = async () => -1;
+  const { error } = console;
+  const logged = [];
+  console.error = (_, e) => logged.push(e.message);
+  t.after(() => (console.error = error));
+  const session = engine.open({ text: "one", onEvent: () => {} });
+  await settle(engine);
+  assert.deepEqual([logged, session.isClosed], [["Kakoune could not open a session"], true]);
+});
+
+test("a trap in a suspended call ends the engine, and its sessions are told", { skip }, async (t) => {
+  const engine = await load(t);
+  const errors = [];
+  const onError = (e) => errors.push(e.message);
+  const session = engine.open({ text: "one", onEvent: () => {}, onError });
+  await settle(engine);
+  engine.module._kak_bridge_exec = async () => {
+    await delay(5);
+    throw new WebAssembly.RuntimeError("unreachable");
+  };
+  // Those that wait are done too.
+  await Promise.all([session.exec("nop"), session.keys("x"), session.replace(0, 0, 0, 0, "x"), session.paste("x")]);
+  await delay(5);
+  assert.deepEqual([errors, session.isClosed], [["unreachable"], true]);
+  engine.open({ text: "one", onEvent: () => {}, onError });
+  await delay(5);
+  assert.deepEqual(errors, ["unreachable", "Kakoune has failed"]);
+});
+
+test("an edit made while the host gets an event reaches Kakoune at once", { skip }, async (t) => {
+  const engine = await load(t);
+  const replace = engine.module._kak_bridge_replace;
+  let replaced = 0;
+  engine.module._kak_bridge_replace = (...args) => (replaced++, replace(...args));
+  const seen = [];
+  const session = engine.open({ text: "one", onEvent(e) {
+    if (!e.changes || seen.length) return;
+    void session.replace(0, 0, 0, 0, ">");
+    seen.push(replaced);
+  } });
+  await settle(engine);
+  await session.keys("d");
+  await settle(engine);
+  assert.deepEqual(seen, [1]);
+  assert.equal(await session.text(), ">ne");
+});
+
 test("a shell without shellBuild is a clear error, before anything is loaded", async () => {
   const message = /Pass `shellBuild: \(\) => import\("kakoune-wasm\/shell"\)`/;
   await assert.rejects(KakouneEngine.load({ ...quiet, shell: fakeShell }), message);

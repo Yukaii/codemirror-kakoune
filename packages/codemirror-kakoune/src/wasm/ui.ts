@@ -114,10 +114,22 @@ export class KakouneUI implements Panel {
     this.view.dom.append(this.floatingMenu, this.info);
   }
 
+  /** The end of the prompt's text; none when the caller draws the status line. */
+  get promptEnd(): Element | null {
+    return this.status.querySelector(".cm-kakoune-status-left > :last-child");
+  }
+
   destroy() {
     this.status.remove();
     this.floatingMenu.remove();
     this.info.remove();
+  }
+
+  /** Kakoune is gone. */
+  clear() {
+    this.handle({ method: "menu_hide", params: [] });
+    this.handle({ method: "info_hide", params: [] });
+    this.status.replaceChildren();
   }
 
   handle(msg: KakouneUIMessage) {

@@ -3,16 +3,7 @@ import type { KakouneEngine, KakouneSessionEvent, SessionOptions } from "kakoune
 
 jest.mock("kakoune-wasm", () => ({
   KakouneEngine: class {},
-  charKey: (ch: string) => (ch === "<" ? "<lt>" : ch),
-  keyFromEvent: (e: KeyboardEvent) => {
-    if (e.isComposing || e.key === "Dead" || e.key === "Process") return undefined;
-    if (e.key === "Enter") return "<ret>";
-    if (e.key === "Escape") return "<esc>";
-    if (e.key === "Backspace") return "<backspace>";
-    if (e.ctrlKey && e.key.length === 1) return `<c-${e.key.toLowerCase()}>`;
-    if (e.altKey && e.key.length === 1) return `<a-${e.key}>`;
-    return undefined;
-  },
+  ...jest.requireActual("../../kakoune-wasm/src/keys"),
   ...jest.requireActual("../../kakoune-wasm/src/faces"),
 }));
 
@@ -28,6 +19,8 @@ interface MockSession {
   select: jest.Mock;
   exec: jest.Mock;
   close: jest.Mock;
+  pendingEvents: KakouneSessionEvent[];
+  flush: jest.Mock;
   emit: (event: KakouneSessionEvent) => void;
 }
 
@@ -57,6 +50,8 @@ function createMockEngine() {
         close: jest.fn(() => {
           session.isClosed = true;
         }),
+        pendingEvents: [],
+        flush: jest.fn(() => session.pendingEvents.splice(0).forEach((event) => session.emit(event))),
         emit: (event) => {
           if (event.exit !== undefined) session.close();
           options.onEvent(event);
@@ -129,6 +124,127 @@ describe("kakouneWasm (CodeMirror 5)", () => {
     handle.destroy();
   });
 
+  it("hands commands that leave the buffer to onCommand, and refuses them without one", () => {
+    const mock = createMockEngine();
+    const cm = createEditor("abc");
+    const quit = { name: "quit" as const, force: true, args: [] };
+    kakouneWasm(cm, { engine: mock as unknown as KakouneEngine });
+    expect(mock.openCalls[0].onCommand!(quit)).toBe(false);
+
+    const onCommand = jest.fn(() => true);
+    const handle = kakouneWasm(cm, { engine: mock as unknown as KakouneEngine, onCommand });
+    expect(mock.openCalls[1].onCommand!(quit)).toBe(true);
+    expect(onCommand).toHaveBeenCalledWith(quit, cm);
+    handle.destroy();
+  });
+
+  describe("errors", () => {
+    /** An engine that can't open sessions. */
+    const failing = () => {
+      const mock = createMockEngine();
+      const { open } = mock;
+      const state = { failing: true };
+      mock.open = (options) => {
+        const session = open(options);
+        if (!state.failing) return session;
+        const error = new Error("no session");
+        void Promise.resolve().then(() => options.onError!(error));
+        return Object.assign(session, { isClosed: true, error });
+      };
+      return { mock, engine: mock as unknown as KakouneEngine, state };
+    };
+    const isPlain = (cm: CodeMirror.Editor) => {
+      const wrapper = cm.getWrapperElement();
+      expect(wrapper.className).not.toMatch(/kakoune/);
+      expect(wrapper.querySelector("[class*=kakoune]")).toBeNull();
+      expect({ ...wrapper.dataset }).toEqual({});
+      expect(cm.getOption("selectionsMayTouch")).toBe(false);
+      expect(kakouneSession(cm)).toBeNull();
+      const event = new KeyboardEvent("keydown", { key: "x", bubbles: true, cancelable: true });
+      cm.getInputField().dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(false);
+    };
+
+    it("leaves a plain editor and throws when a session can't open", async () => {
+      const { engine } = failing();
+      const cm = createEditor("abc");
+      const log = jest.spyOn(console, "error").mockImplementation(() => {});
+      expect(() => kakouneWasm(cm, { engine })).toThrow("no session");
+      isPlain(cm);
+      await Promise.resolve();
+      expect(log).not.toHaveBeenCalled();
+    });
+
+    it("tells onError instead, once", async () => {
+      const { engine } = failing();
+      const cm = createEditor("abc");
+      const onError = jest.fn();
+      const handle = kakouneWasm(cm, { engine, onError });
+      await Promise.resolve();
+      expect(onError.mock.calls).toEqual([[new Error("no session"), cm]]);
+      expect(handle.session).toBeNull();
+      isPlain(cm);
+    });
+
+    it("leaves a plain editor when Kakoune fails later", async () => {
+      const { mock, engine, state } = failing();
+      state.failing = false;
+      const cm = createEditor("abc");
+      const onError = jest.fn(() => isPlain(cm));
+      kakouneWasm(cm, { engine, onError });
+      cm.replaceRange("x", { line: 0, ch: 0 });
+      mock.sessions[0].isClosed = true;
+      mock.openCalls[0].onError!(new Error("trap"));
+      expect(onError.mock.calls).toEqual([[new Error("trap"), cm]]);
+      expect(onError.mock.results[0].type).toBe("return");
+      expect(cm.getValue()).toBe("xabc");
+
+      // Also in a session that replaces one that quit.
+      state.failing = false;
+      const log = jest.spyOn(console, "error").mockImplementation(() => {});
+      kakouneWasm(cm, { engine });
+      state.failing = true;
+      mock.sessions[1].emit({ exit: 0 });
+      await new Promise((r) => setTimeout(r));
+      expect(log.mock.calls.map(([, e]) => (e as Error).message)).toEqual(["no session"]);
+      isPlain(cm);
+    });
+
+    it("goes on when a callback of the host throws", () => {
+      const mock = createMockEngine();
+      const cm = createEditor("abc");
+      const log = jest.spyOn(console, "error").mockImplementation(() => {});
+      const fail = () => {
+        throw new Error("host");
+      };
+      const handle = kakouneWasm(cm, { engine: mock as unknown as KakouneEngine, onSelectionChange: fail, onModeChange: fail });
+      mock.sessions[0].emit({ changes: [[0, 1, "xabc\n"]], selections: { main: 0, ranges: [[0, 1, 0, 1]] }, mode: "insert" });
+      expect(cm.getValue()).toBe("xabc");
+      expect(cm.getCursor()).toMatchObject({ line: 0, ch: 2 });
+      expect(handle.mode).toBe("insert");
+      expect(log).toHaveBeenCalledTimes(2);
+      handle.destroy();
+    });
+  });
+
+  it("types the characters that need Option on a Mac, where text is typed", () => {
+    const platform = jest.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+    const mock = createMockEngine();
+    const cm = createEditor("abc");
+    const handle = kakouneWasm(cm, { engine: mock as unknown as KakouneEngine });
+    const [session] = mock.sessions;
+    const press = () => cm.getInputField().dispatchEvent(
+      new KeyboardEvent("keydown", { key: "|", code: "Digit7", altKey: true, bubbles: true, cancelable: true }),
+    );
+    for (const mode of ["insert", "prompt", "next-key[find]", "normal"]) {
+      session.emit({ mode });
+      press();
+    }
+    expect(session.keys.mock.calls).toEqual([["|"], ["|"], ["|"], ["<a-7>"]]);
+    platform.mockRestore();
+    handle.destroy();
+  });
+
   it("forwards keydown, paste, and beforeinput events to Kakoune", () => {
     const mock = createMockEngine();
     const cm = createEditor("abc");
@@ -163,8 +279,66 @@ describe("kakouneWasm (CodeMirror 5)", () => {
     });
     input.dispatchEvent(beforeInput);
     expect(beforeInput.defaultPrevented).toBe(true);
-    expect(session.keys).toHaveBeenCalledWith("h", "i");
+    expect(session.keys).toHaveBeenCalledWith("hi");
 
+    handle.destroy();
+  });
+
+  it("puts an edit in the right place when Kakoune's last changes have yet to arrive", () => {
+    const mock = createMockEngine();
+    const cm = createEditor("one\ntwo\nend");
+    const handle = kakouneWasm(cm, { engine: mock as unknown as KakouneEngine });
+    const [session] = mock.sessions;
+    // Another editor of the engine gets its events first, and its host edits this one.
+    session.pendingEvents.push({ changes: [[0, 1, ""]], selections: { main: 0, ranges: [[0, 0, 0, 0]] } });
+    cm.operation(() => {
+      cm.replaceRange("+log", { line: 0, ch: 0 });
+      cm.replaceRange("E\n", { line: 2, ch: 0 }, { line: 2, ch: 1 });
+    });
+    expect(cm.getValue()).toBe("+logtwo\nE\nnd");
+    expect(session.replace.mock.calls).toEqual([[0, 0, 0, 0, "+log"], [1, 0, 1, 1, "E\n"]]);
+    handle.destroy();
+  });
+
+  it("sends Kakoune the edits that the host makes in a callback", () => {
+    for (const callback of ["onModeChange", "onSelectionChange"]) {
+      const mock = createMockEngine();
+      const cm = createEditor("abc");
+      const handle = kakouneWasm(cm, {
+        engine: mock as unknown as KakouneEngine,
+        [callback]: () => cm.replaceRange("!", { line: 0, ch: 1 }),
+      });
+      const [session] = mock.sessions;
+      session.emit({ changes: [[0, 1, "xabc\n"]], selections: { main: 0, ranges: [[0, 1, 0, 1]] }, mode: "insert" });
+      expect(cm.getValue()).toBe("x!abc");
+      expect(session.replace.mock.calls).toEqual([[0, 1, 0, 1, "!"]]);
+      handle.destroy();
+    }
+  });
+
+  it("types characters of AltGr", () => {
+    jest.spyOn(navigator, "platform", "get").mockReturnValue("Win32");
+    const mock = createMockEngine();
+    const cm = createEditor("");
+    const handle = kakouneWasm(cm, { engine: mock as unknown as KakouneEngine });
+    const { sessions } = mock;
+    const init = { key: "@", code: "KeyQ", ctrlKey: true, altKey: true, modifierAltGraph: true, bubbles: true, cancelable: true };
+    cm.getInputField().dispatchEvent(new KeyboardEvent("keydown", init as KeyboardEventInit));
+    expect(sessions[0].keys.mock.calls).toEqual([["@"]]);
+    handle.destroy();
+  });
+
+  it("scrolls for the user's own input only", () => {
+    const mock = createMockEngine();
+    const cm = createEditor("one\ntwo");
+    const handle = kakouneWasm(cm, { engine: mock as unknown as KakouneEngine });
+    const { sessions } = mock;
+    const scroll = jest.spyOn(cm, "scrollIntoView");
+    const selections = { main: 0, ranges: [[1, 0, 1, 0]] as [number, number, number, number][] };
+    sessions[0].emit({ selections });
+    expect(scroll).not.toHaveBeenCalled();
+    sessions[0].emit({ selections, input: true });
+    expect(scroll).toHaveBeenCalledTimes(1);
     handle.destroy();
   });
 
@@ -315,6 +489,7 @@ describe("kakouneWasm (CodeMirror 5)", () => {
     const mock = createMockEngine();
     const cm = createEditor("hello");
     const handle = kakouneWasm(cm, { engine: mock as unknown as KakouneEngine });
+    cm.setCursor({ line: 0, ch: 2 });
 
     mock.sessions[0].emit({ exit: 0 });
     expect(handle.session).toBeNull();
@@ -322,7 +497,19 @@ describe("kakouneWasm (CodeMirror 5)", () => {
     await Promise.resolve();
     expect(mock.sessions).toHaveLength(2);
     expect(handle.session).toBe(mock.sessions[1]);
+    expect(mock.sessions[1].select).toHaveBeenCalledWith([[0, 2, 0, 2]], 0);
 
+    handle.destroy();
+  });
+
+  it("pastes line breaks the way CodeMirror does", () => {
+    const mock = createMockEngine();
+    const cm = createEditor("abc");
+    const handle = kakouneWasm(cm, { engine: mock as unknown as KakouneEngine });
+    const paste = new Event("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(paste, "clipboardData", { value: { getData: () => "one\r\ntwo\rthree" } });
+    cm.getInputField().dispatchEvent(paste);
+    expect(mock.sessions[0].paste).toHaveBeenCalledWith("one\ntwo\nthree");
     handle.destroy();
   });
 

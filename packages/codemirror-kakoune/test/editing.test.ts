@@ -3,6 +3,14 @@ import { join } from "node:path";
 import { EditorSelection, EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { buildKakouneCommands, kakoune, KakouneKeyProcessor, kakouneStateField } from "../src";
+import {
+  setKakouneJumpStateEffect,
+  setKakouneReplaceInsertAnchorsEffect,
+  setKakouneSearchSelectionEffect,
+  setKakouneSelectionHistoryEffect,
+  setKakouneSelectSelectionEffect,
+  setKakouneSplitSelectionEffect
+} from "../src/state";
 
 // Expected results were checked with Kakoune 2026.05.21. Keys go through the
 // DOM handlers, as in a host page.
@@ -594,5 +602,68 @@ describe("history limits", () => {
     expect(jumpState.entries).toHaveLength(100);
     press(view, "<C-o>");
     expect(view.state.selection.main.head).toBe(149);
+  });
+});
+
+describe("a transaction filter that adds a change", () => {
+  /** Adds `>` at `at`, in the text after the change, to the next transaction with a change or an effect. */
+  function createFiltered(doc: string, selection: EditorSelection | { anchor: number; head?: number }) {
+    const add = { at: -1 };
+    const view = new EditorView({
+      state: EditorState.create({
+        doc,
+        selection,
+        extensions: [kakoune(), EditorState.transactionFilter.of(tr => {
+          const { at } = add;
+          if (at < 0 || !(tr.docChanged || tr.effects.length)) return tr;
+          add.at = -1;
+          return [tr, { changes: { from: at, insert: ">" }, sequential: true }];
+        })]
+      }),
+      parent: document.body.appendChild(document.createElement("div"))
+    });
+    return { view, add };
+  }
+
+  const several = EditorSelection.create([EditorSelection.range(0, 2), EditorSelection.range(3, 5)]);
+
+  it.each<[name: string, selection: EditorSelection | { anchor: number; head: number }, at: number, expected: string]>([
+    ["before", { anchor: 3, head: 5 }, 0, ">ab cd ef"],
+    ["after", { anchor: 3, head: 5 }, 5, "ab cd e>f"],
+    ["before several", several, 0, ">ab cd ef"],
+    ["between several", several, 1, "ab >cd ef"],
+    ["after several", several, 3, "ab cd e>f"]
+  ])("does not move where `<c-r>` inserts after `c`: %s", (_name, selection, at, expected) => {
+    const { view, add } = createFiltered("ab cd ef", selection);
+    add.at = at;
+    const processor = new KakouneKeyProcessor(buildKakouneCommands());
+    for (const key of ["c", "<C-r>", "\""]) processor.handle(view.state.field(kakouneStateField).mode, key, view);
+    expect(view.state.doc.toString()).toBe(expected);
+  });
+
+  it("moves the positions of every effect that has some", () => {
+    const { view, add } = createFiltered("ab cd ef", { anchor: 0 });
+    const ranges = [{ anchor: 0, head: 1 }, { anchor: 5, head: 3 }];
+    const moved = [{ anchor: 0, head: 1 }, { anchor: 6, head: 3 }];
+    add.at = 4;
+    view.dispatch({
+      effects: [
+        setKakouneSearchSelectionEffect.of(ranges),
+        setKakouneSelectSelectionEffect.of(ranges),
+        setKakouneSplitSelectionEffect.of(ranges),
+        setKakouneReplaceInsertAnchorsEffect.of([3, 5]),
+        setKakouneSelectionHistoryEffect.of({ history: [ranges], index: 0 }),
+        setKakouneJumpStateEffect.of({ entries: [{ ranges, mainIndex: 1 }], currentIndex: 0 })
+      ]
+    });
+    expect(view.state.doc.toString()).toBe("ab c>d ef");
+    expect(view.state.field(kakouneStateField)).toMatchObject({
+      searchSelection: moved,
+      selectSelection: moved,
+      splitSelection: moved,
+      replaceInsertAnchors: [3, 6],
+      selectionHistory: [moved],
+      jumpState: { entries: [{ ranges: moved, mainIndex: 1 }], currentIndex: 0 }
+    });
   });
 });
