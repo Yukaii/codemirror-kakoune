@@ -1,6 +1,6 @@
 {
   "name": "codemirror-kakoune-cm5",
-  "version": "0.11.0",
+  "version": "0.12.0",
   "description": "Kakoune-style modal editing for CodeMirror 5.",
   "type": "module",
   "main": "./dist/index.js",
