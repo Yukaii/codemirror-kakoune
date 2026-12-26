@@ -1,5 +1,6 @@
-import { EditorSelection, type SelectionRange, type Text } from "@codemirror/state";
-import { redo, undo, isolateHistory } from "@codemirror/commands";
+import { countColumn, EditorSelection, StateEffect, StateField, type ChangeDesc, type SelectionRange, type Text } from "@codemirror/state";
+import { isolateHistory } from "@codemirror/commands";
+import { getIndentUnit, indentString, indentUnit } from "@codemirror/language";
 import { EditorView } from "@codemirror/view";
 import type { KakouneBinding } from "./keys.js";
 import {
@@ -68,6 +69,7 @@ import {
   setKakouneLastSelectEffect,
   setKakounePipePromptEffect,
   kakouneGotoFileFacet,
+  kakouneHistoryFacet,
   kakouneGotoBufferFacet,
   kakounePipeFacet,
   kakouneExecuteCommandFacet,
@@ -578,24 +580,53 @@ function rotateSelectionsContent(view: EditorView, reverse: boolean): boolean {
   return true;
 }
 
-function executeSimplePipeCommand(input: string, command: string): string {
-  // Common Unix tools in tests: sed, printf
-  const sedMatch = command.match(/^sed\s+(?:-n\s+)?['"]?s\/([^/]+)\/([^/]*)\/(g?)(?:;\s*P)?['"]?(?:\s*>\s*(\S+))?$/);
-  if (sedMatch) {
-    const pattern = sedMatch[1];
-    const replacement = sedMatch[2];
-    const isGlobal = sedMatch[3] === "g";
-    const regex = new RegExp(pattern, isGlobal ? "g" : "");
-    return input.replace(regex, replacement);
-  }
+/** Reports a key that needs a callback which the host did not give. */
+export function reportUnavailable(view: EditorView, key: string): void {
+  setCommandError(view, `'${key}' is not available in this editor`);
+}
 
-  const printfMatch = command.match(/^printf\s+['"](.*)['"]$/);
-  if (printfMatch) {
-    const raw = printfMatch[1];
-    return raw.replace(/\\n/g, "\n").replace(/\\t/g, "\t");
-  }
+type PipeMode = "pipe" | "pipe-to";
+type TextRange = { from: number; to: number };
 
-  return input;
+const pipeKeys: Record<PipeMode, string> = { "pipe": "|", "pipe-to": "<a-|>" };
+
+function mapTextRanges(ranges: readonly TextRange[], changes: ChangeDesc): TextRange[] {
+  return ranges.map(range => {
+    const from = changes.mapPos(range.from, 1);
+    return { from, to: Math.max(from, changes.mapPos(range.to, -1)) };
+  });
+}
+
+/** Where the output of a pipe command goes; `null` when it is done. */
+const setPendingPipeEffect = StateEffect.define<{ id: object; ranges: readonly TextRange[] | null }>({
+  map: ({ id, ranges }, changes) => ({ id, ranges: ranges && mapTextRanges(ranges, changes) })
+});
+
+/** The pipe commands whose output is still to come, with ranges that follow the text. Added by the first one. */
+const pendingPipesField = StateField.define<ReadonlyArray<{ id: object; ranges: readonly TextRange[] }>>({
+  create: () => [],
+  update(pipes, tr) {
+    if (tr.docChanged && pipes.length > 0) {
+      pipes = pipes.map(({ id, ranges }) => ({ id, ranges: mapTextRanges(ranges, tr.changes) }));
+    }
+    for (const effect of tr.effects) {
+      if (effect.is(setPendingPipeEffect)) {
+        const { id, ranges } = effect.value;
+        pipes = ranges ? [...pipes, { id, ranges }] : pipes.filter(pipe => pipe.id !== id);
+      }
+    }
+    return pipes;
+  }
+});
+
+/** Opens the prompt for a pipe command, if the host runs those. */
+export function openPipePrompt(view: EditorView, mode: "pipe" | "pipe-to", register?: string): boolean {
+  if (view.state.facet(kakounePipeFacet)) {
+    view.dispatch({ effects: setKakounePipePromptEffect.of({ text: "", mode, register }) });
+  } else {
+    reportUnavailable(view, pipeKeys[mode]);
+  }
+  return true;
 }
 
 /**
@@ -635,43 +666,56 @@ export function commitPipePrompt(view: EditorView): boolean {
   });
 
   const onPipe = state.facet(kakounePipeFacet);
-  if (onPipe) {
-    const res = onPipe({ command: cmd, inputs, mode: prompt.mode, register: prompt.register }, view);
-    if (Array.isArray(res) && prompt.mode === "pipe") {
-      const changes = ranges.map((range, index) => {
-        const from = Math.min(range.from, range.to);
-        const to = Math.max(range.from, range.to);
-        const insert = res[index] ?? "";
-        return { from, to, insert };
-      });
-      view.dispatch({ changes });
-    }
+  if (!onPipe) {
+    reportUnavailable(view, pipeKeys[prompt.mode]);
     return true;
   }
 
-  if (prompt.mode === "pipe") {
-    // Pipe: replace each selection with filter output
-    const changes = ranges.map((range, index) => {
-      const from = Math.min(range.from, range.to);
-      const to = Math.max(range.from, range.to);
-      const text = inputs[index];
-      const output = executeSimplePipeCommand(text, cmd);
-      return { from, to, insert: output };
-    });
-
-    view.dispatch({ changes });
-    return true;
+  const output = onPipe({ command: cmd, inputs, mode: prompt.mode, register: prompt.register }, view);
+  if (output && "then" in output) {
+    void finishPipe(view, prompt.mode, ranges, inputs, output);
+  } else {
+    replaceRanges(view, prompt.mode, ranges, output);
   }
-
-  if (prompt.mode === "pipe-to") {
-    // Pipe-to: pipe selections through command, ignore output (or write to file)
-    for (const text of inputs) {
-      executeSimplePipeCommand(text, cmd);
-    }
-    return true;
-  }
-
   return true;
+}
+
+function replaceRanges(view: EditorView, mode: PipeMode, ranges: readonly TextRange[], output: string[] | undefined): void {
+  if (Array.isArray(output) && mode === "pipe") {
+    view.dispatch({ changes: ranges.map(({ from, to }, index) => ({ from, to, insert: output[index] ?? "" })) });
+  }
+}
+
+/** Does what is left of a pipe command when its output comes later. */
+async function finishPipe(
+  view: EditorView, mode: PipeMode, ranges: readonly TextRange[], inputs: string[], output: Promise<string[] | undefined>
+): Promise<void> {
+  const id = {};
+  if (!view.state.field(pendingPipesField, false)) {
+    view.dispatch({ effects: StateEffect.appendConfig.of(pendingPipesField) });
+  }
+  view.dispatch({ effects: setPendingPipeEffect.of({ id, ranges }) });
+  let texts: string[] | undefined;
+  let error: string | null = null;
+  try {
+    texts = await output;
+  } catch (reason) {
+    error = reason instanceof Error ? reason.message : String(reason);
+  }
+  const current = view.state.field(pendingPipesField, false)?.find(pipe => pipe.id === id)?.ranges;
+  // Without them, the editor has another document.
+  if (!current) {
+    return;
+  }
+  view.dispatch({ effects: setPendingPipeEffect.of({ id, ranges: null }) });
+  if (error === null && texts && mode === "pipe" && current.some(({ from, to }, index) => view.state.sliceDoc(from, to) !== inputs[index])) {
+    error = `'${pipeKeys[mode]}' changed nothing: the selected text is no longer the same`;
+  }
+  if (error === null) {
+    replaceRanges(view, mode, current, texts);
+  } else {
+    setCommandError(view, error);
+  }
 }
 
 function getTargetFilename(view: EditorView): string {
@@ -801,7 +845,7 @@ export function handlePipePromptKey(view: EditorView, key: string): boolean {
     return true;
   }
 
-  if (key.length === 1 && !key.startsWith("<")) {
+  if (key.length === 1) {
     view.dispatch({
       effects: setKakounePipePromptEffect.of({
         ...prompt,
@@ -817,6 +861,12 @@ export function handlePipePromptKey(view: EditorView, key: string): boolean {
 function areSelectionsEqual(a: Array<{ anchor: number; head: number }>, b: readonly SelectionRange[]): boolean {
   if (a.length !== b.length) return false;
   return a.every((ra, i) => ra.anchor === b[i].anchor && ra.head === b[i].head);
+}
+
+function stepHistory(view: EditorView, kind: "undo" | "redo", count: number = 1): boolean {
+  const history = view.state.facet(kakouneHistoryFacet);
+  for (let i = 0; i < count && history[kind](view) !== false; i += 1);
+  return true;
 }
 
 function undoSelection(view: EditorView): boolean {
@@ -917,7 +967,6 @@ function indentSelectedLines(view: EditorView, indent: boolean, count: number = 
   }
 
   const sortedLines = Array.from(lineNumbers).sort((a, b) => a - b);
-  const tabSize = 4;
   const changes: Array<{ from: number; to: number; insert: string }> = [];
 
   for (const lineNum of sortedLines) {
@@ -927,34 +976,19 @@ function indentSelectedLines(view: EditorView, indent: boolean, count: number = 
     }
 
     if (indent) {
-      changes.push({
-        from: line.from,
-        to: line.from,
-        insert: " ".repeat(tabSize * count)
-      });
-    } else {
-      // Deindent: remove up to tabSize * count spaces or tabs from start of line
-      let spacesToRemove = tabSize * count;
-      let pos = line.from;
-      while (spacesToRemove > 0 && pos < line.to) {
-        const ch = state.doc.sliceString(pos, pos + 1);
-        if (ch === " ") {
-          spacesToRemove -= 1;
-          pos += 1;
-        } else if (ch === "\t") {
-          spacesToRemove -= tabSize;
-          pos += 1;
-        } else {
-          break;
-        }
+      changes.push({ from: line.from, to: line.from, insert: state.facet(indentUnit).repeat(count) });
+      continue;
+    }
+
+    const space = /^[ \t]*/.exec(line.text)![0];
+    const columns = countColumn(space, state.tabSize);
+    if (columns > 0) {
+      const insert = indentString(state, Math.max(0, columns - getIndentUnit(state) * count));
+      let keep = 0;
+      while (keep < space.length && space[keep] === insert[keep]) {
+        keep += 1;
       }
-      if (pos > line.from) {
-        changes.push({
-          from: line.from,
-          to: pos,
-          insert: ""
-        });
-      }
+      changes.push({ from: line.from + keep, to: line.from + space.length, insert: insert.slice(keep) });
     }
   }
 
@@ -2503,8 +2537,8 @@ function buildSelectBindings(): KakouneBinding[] {
     { keys: ["<A-p>"], run: view => pasteAllRegister(view, "after"), description: "Paste all after" },
     { keys: ["<A-P>"], run: view => pasteAllRegister(view, "before"), description: "Paste all before" },
     { keys: ["<A-R>"], run: view => pasteAllRegister(view, "replace"), description: "Paste all replace" },
-    { keys: ["u"], run: view => undo(view), description: "Undo" },
-    { keys: ["U"], run: view => redo(view), description: "Redo" },
+    { keys: ["u"], run: (view, _arg, count) => stepHistory(view, "undo", count), description: "Undo" },
+    { keys: ["U"], run: (view, _arg, count) => stepHistory(view, "redo", count), description: "Redo" },
     { keys: ["<A-u>"], run: view => undoSelection(view), description: "Undo selection change" },
     { keys: ["<A-U>"], run: view => redoSelection(view), description: "Redo selection change" },
     { keys: ["<C-o>"], run: (view, _arg, count) => jumpBackward(view, count ?? 1), description: "Jump back in history" },
@@ -2574,14 +2608,8 @@ function buildSelectBindings(): KakouneBinding[] {
     { keys: ["<A-.>"], run: (view, _arg, count) => repeatLastSelect(view, count), description: "Repeat last select/find" },
     { keys: ["<a-.>"], run: (view, _arg, count) => repeatLastSelect(view, count), description: "Repeat last select/find" },
     { keys: ["r"], run: (view, arg) => arg !== undefined && replaceCharacters(view, arg), description: "Replace character" },
-    { keys: ["|"], run: view => {
-      view.dispatch({ effects: setKakounePipePromptEffect.of({ text: "", mode: "pipe" }) });
-      return true;
-    }, description: "Pipe selections through filter" },
-    { keys: ["<A-|>"], run: view => {
-      view.dispatch({ effects: setKakounePipePromptEffect.of({ text: "", mode: "pipe-to" }) });
-      return true;
-    }, description: "Pipe selections through command and ignore output" },
+    { keys: ["|"], run: view => openPipePrompt(view, "pipe"), description: "Pipe selections through filter" },
+    { keys: ["<A-|>"], run: view => openPipePrompt(view, "pipe-to"), description: "Pipe selections through command and ignore output" },
     { keys: ["g", "g"], run: view => jumpToLine(view, 1), description: "Jump to document start" },
     { keys: ["v", "v"], run: view => centerMainSelectionVertically(view), description: "Center main selection vertically" },
     { keys: ["v", "c"], run: view => centerMainSelectionVertically(view), description: "Center main selection vertically" },

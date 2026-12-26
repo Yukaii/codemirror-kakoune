@@ -1,8 +1,8 @@
 import { EditorSelection } from "@codemirror/state";
-import { redo, undo } from "@codemirror/commands";
 import type { EditorView } from "@codemirror/view";
 import type { EditorHost, KakouneMode, LineInfo, SelectionRange } from "kakoune-core-js";
 import {
+  kakouneHistoryFacet,
   kakouneSelectionTypeField,
   kakouneStateField,
   setKakouneModeEffect,
@@ -83,11 +83,11 @@ export class Cm6Adapter implements EditorHost {
   }
 
   undo(): void {
-    undo(this.view);
+    this.view.state.facet(kakouneHistoryFacet).undo(this.view);
   }
 
   redo(): void {
-    redo(this.view);
+    this.view.state.facet(kakouneHistoryFacet).redo(this.view);
   }
 
   getRegister(): string {

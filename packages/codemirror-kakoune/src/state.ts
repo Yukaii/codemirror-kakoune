@@ -1,5 +1,7 @@
 import { type ChangeDesc, Facet, StateEffect, type StateEffectType, StateField, type EditorState } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
+import { redo, undo } from "@codemirror/commands";
+import type { KakouneHistory } from "./history.js";
 
 /** The active editing mode in Kakoune-style modal editing. */
 export type KakouneMode = "select" | "insert";
@@ -134,7 +136,12 @@ export interface PipeCallbackParams {
   register?: string;
 }
 
-/** Callback when a pipe (`|` or `<a-|>`) action is executed. */
+/**
+ * Callback when a pipe (`|` or `<a-|>`) action is executed. For `|`, it returns
+ * the text for each selection. With a promise, these follow later, unless the
+ * selected text is no longer the same by then; `commandError` says so, as it
+ * does with the reason of a rejection.
+ */
 export type PipeCallback = (
   params: PipeCallbackParams,
   view: EditorView
@@ -152,15 +159,33 @@ export type ExecuteCommandCallback = (
 export interface KakouneOptions {
   /** Initial mode when the editor is created. Defaults to `"select"`. */
   initialMode?: KakouneMode;
+  /**
+   * What `u` and `U` do, e.g. the undo of a collaborative editor. The extension
+   * then adds no `history()` of its own; with `{ undo, redo }` of
+   * `@codemirror/commands`, add one yourself. Default: CodeMirror's history.
+   */
+  history?: KakouneHistory;
+  /**
+   * Draw the selections and the block cursor. Set it to false to draw them
+   * yourself, e.g. with `drawSelection()`; the editor's `data-kakoune-mode`
+   * attribute has the mode. Default true.
+   */
+  drawSelection?: boolean;
   /** Callback for displaying pending key sequences and available bindings. */
   onWhichKey?: WhichKeyCallback;
   /** Callback when `gf` (goto file) is triggered. */
   onGotoFile?: GotoFileCallback;
   /** Callback when `ga` (goto last buffer) or `:buffer` is triggered. */
   onGotoBuffer?: GotoBufferCallback;
-  /** Callback when `|` (pipe) or `<a-|>` (pipe-to) is executed. */
+  /**
+   * Callback when `|` (pipe) or `<a-|>` (pipe-to) is executed. Without it, these
+   * keys only set `commandError`.
+   */
   onPipe?: PipeCallback;
-  /** Callback when a command line prompt (`:command`) is executed. */
+  /**
+   * Callback when a command line prompt (`:command`) is executed. Without it,
+   * `onGotoFile` and `onGotoBuffer`, `:` only sets `commandError`.
+   */
   onExecuteCommand?: ExecuteCommandCallback;
 }
 
@@ -171,6 +196,13 @@ export interface KakouneOptions {
 export const kakouneWhichKeyFacet: Facet<WhichKeyCallback, WhichKeyCallback | null> = Facet.define<WhichKeyCallback, WhichKeyCallback | null>({
   combine(values) {
     return values.length > 0 ? values[values.length - 1] : null;
+  }
+});
+
+/** Facet for the host's undo and redo; CodeMirror's by default. */
+export const kakouneHistoryFacet: Facet<KakouneHistory, KakouneHistory> = Facet.define<KakouneHistory, KakouneHistory>({
+  combine(values) {
+    return values.length > 0 ? values[values.length - 1] : { undo, redo };
   }
 });
 

@@ -4,7 +4,6 @@ import type { EditorView } from "@codemirror/view";
 import {
   kakouneStateField,
   setKakouneNamedRegistersEffect,
-  setKakounePipePromptEffect,
   setKakouneReplaceInsertAnchorsEffect,
   setKakouneSelectionRepeatCountEffect,
   setKakouneCommandErrorEffect,
@@ -14,7 +13,7 @@ import {
   type KakouneMode,
   type WhichKeyItem
 } from "./state.js";
-import { dropReplacedSelections, handlePipePromptKey } from "./commands.js";
+import { dropReplacedSelections, handlePipePromptKey, openPipePrompt } from "./commands.js";
 
 /** A single key binding mapping a key sequence to a command. */
 export interface KakouneBinding {
@@ -311,6 +310,11 @@ export class KakouneKeyProcessor {
     this.pendingCharBinding = null;
     this.count = null;
     this.viewLock = false;
+  }
+
+  /** Returns `true` while a `:` prompt is open. */
+  isCommandPromptOpen(): boolean {
+    return this.commandPrompt !== null;
   }
 
   /** Returns `true` when lock view mode (`V`) is active. */
@@ -628,8 +632,11 @@ export class KakouneKeyProcessor {
         const reg = this.pendingRegister;
         this.pendingRegister = null;
         const mode = exact.keys[0] === "|" ? "pipe" : "pipe-to";
-        view.dispatch({ effects: setKakounePipePromptEffect.of({ text: "", mode, register: reg ?? undefined }) });
         this.pending = [];
+        openPipePrompt(view, mode, reg ?? undefined);
+        if (view.state.field(kakouneStateField).pipePrompt === null) {
+          this.clearTemporaryNormalIfDone();
+        }
         return true;
       }
 

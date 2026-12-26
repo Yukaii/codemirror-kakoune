@@ -18,6 +18,7 @@
       "default": "./dist/shell.js"
     }
   },
+  "sideEffects": false,
   "files": [
     "dist",
     "THIRD-PARTY-NOTICES.md"

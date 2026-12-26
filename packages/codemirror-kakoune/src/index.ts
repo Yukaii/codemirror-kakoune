@@ -1,5 +1,5 @@
 import { Decoration, drawSelection, EditorView } from "@codemirror/view";
-import { EditorState, type Extension, type Range } from "@codemirror/state";
+import { EditorState, StateField, type Extension, type Range } from "@codemirror/state";
 import { Prec } from "@codemirror/state";
 import { keymap, ViewPlugin, type ViewUpdate } from "@codemirror/view";
 import { history } from "@codemirror/commands";
@@ -13,29 +13,21 @@ import {
   kakounePipeFacet,
   kakouneExecuteCommandFacet,
   kakouneSelectionTypeField,
+  kakouneHistoryFacet,
+  setKakouneCommandErrorEffect,
   type KakouneMode,
   type KakouneOptions,
   type KakouneState
 } from "./state.js";
+import { compositionObserver, endRefusedComposition, isComposedInput, refuseInput } from "./composition.js";
 import { KakouneKeyProcessor, normalizeKeyStroke } from "./keys.js";
 import {
   buildKakouneCommands,
-  commitSearchPrompt,
-  deleteSearchPromptChar,
-  cancelSearchPrompt,
-  commitPipePrompt,
-  deletePipePromptChar,
-  cancelPipePrompt,
   handlePipePromptKey,
   handleSearchPromptKey,
-  commitSelectPrompt,
-  deleteSelectPromptChar,
-  cancelSelectPrompt,
   handleSelectPromptKey,
-  commitSplitPrompt,
-  deleteSplitPromptChar,
-  cancelSplitPrompt,
-  handleSplitPromptKey
+  handleSplitPromptKey,
+  reportUnavailable
 } from "./commands.js";
 
 export type {
@@ -52,6 +44,7 @@ export type {
   PipeCallback,
   ExecuteCommandCallback
 } from "./state.js";
+export type { KakouneHistory } from "./history.js";
 export {
   kakouneStateField,
   kakouneInitialModeFacet,
@@ -107,9 +100,38 @@ export {
   kakouneCommands
 } from "./commands.js";
 
+/** Whether anything would run a `:` command. */
+function hasCommandCallback(state: EditorState): boolean {
+  return Boolean(state.facet(kakouneExecuteCommandFacet) || state.facet(kakouneGotoFileFacet) || state.facet(kakouneGotoBufferFacet));
+}
+
+/**
+ * The key of an event, unless an input method takes it (229, also before
+ * `isComposing`). In Chrome on macOS, Option with a dead key has that code too.
+ */
+function keyStroke(event: KeyboardEvent): string | null {
+  return event.keyCode === 229 && event.key !== "Dead" ? null : normalizeKeyStroke(event);
+}
+
+/** An editor's pending keys and `:` prompt, in a field so that they survive reconfiguring the extension. */
+const processorField = StateField.define<KakouneKeyProcessor>({
+  create: () => new KakouneKeyProcessor(buildKakouneCommands()),
+  update: processor => processor
+});
+
 /** Runs a key and reports what it leaves pending. */
-function processKey(processor: KakouneKeyProcessor, view: EditorView, key: string): boolean {
-  const handled = processor.handle(view.state.field(kakouneStateField).mode, key, view);
+function processKey(view: EditorView, key: string): boolean {
+  const processor = view.state.field(processorField);
+  const { mode, commandError } = view.state.field(kakouneStateField);
+  if (commandError !== null) {
+    view.dispatch({ effects: setKakouneCommandErrorEffect.of(null) });
+  }
+
+  const handled = processor.handle(mode, key, view);
+  if (processor.isCommandPromptOpen() && !hasCommandCallback(view.state)) {
+    processor.handle(mode, "<Esc>", view);
+    reportUnavailable(view, ":");
+  }
   view.state.facet(kakouneWhichKeyFacet)?.(
     processor.getPending(),
     processor.getPendingItems(view.state.field(kakouneStateField).mode),
@@ -118,17 +140,56 @@ function processKey(processor: KakouneKeyProcessor, view: EditorView, key: strin
   return handled;
 }
 
-function createKakouneHandler(processor: KakouneKeyProcessor) {
+/**
+ * Gives a key to the open prompt; returns whether there is one. It takes every
+ * key, also one it has no use for or that finds nothing.
+ */
+function handlePromptKey(view: EditorView, key: string): boolean {
+  const state = view.state.field(kakouneStateField);
+  if (state.searchPrompt !== null) {
+    handleSearchPromptKey(view, key);
+  } else if (state.selectPrompt !== null) {
+    handleSelectPromptKey(view, key);
+  } else if (state.splitPrompt !== null) {
+    handleSplitPromptKey(view, key);
+  } else if (state.pipePrompt !== null) {
+    handlePipePromptKey(view, key);
+  } else if (view.state.field(processorField).isCommandPromptOpen()) {
+    processKey(view, key);
+  } else {
+    return false;
+  }
+  return true;
+}
+
+/** Whether typed text goes into the document. */
+function takesText(state: EditorState): boolean {
+  const { mode, searchPrompt, selectPrompt, splitPrompt, pipePrompt } = state.field(kakouneStateField);
+  return mode === "insert" && !state.field(processorField).isCommandPromptOpen() &&
+    [searchPrompt, selectPrompt, splitPrompt, pipePrompt].every(prompt => prompt === null);
+}
+
+/** Runs before the host's key bindings, which would otherwise act on a prompt's keys. */
+function createPromptHandler() {
+  return Prec.highest(EditorView.domEventHandlers({
+    keydown(event, view) {
+      const key = keyStroke(event);
+      if (!key || !handlePromptKey(view, key)) {
+        return false;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      return true;
+    }
+  }));
+}
+
+function createKakouneHandler() {
   return EditorView.domEventHandlers({
     beforeinput(event, view) {
-      const state = view.state.field(kakouneStateField);
       // Block all direct text input in select mode and during any prompt
-      if (
-        state.mode !== "insert" ||
-        state.searchPrompt !== null ||
-        state.selectPrompt !== null ||
-        state.splitPrompt !== null
-      ) {
+      if (!takesText(view.state)) {
+        refuseInput(view);
         event.preventDefault();
         event.stopPropagation();
         return true;
@@ -136,75 +197,31 @@ function createKakouneHandler(processor: KakouneKeyProcessor) {
 
       return false;
     },
+    input(event, view) {
+      if ((event as InputEvent).isComposing && !takesText(view.state)) {
+        endRefusedComposition(view);
+      }
+      return false;
+    },
     keydown(event, view) {
-      const key = normalizeKeyStroke(event);
+      const key = keyStroke(event);
       if (!key) {
         return false;
-      }
-
-      const state = view.state.field(kakouneStateField);
-
-      if (state.searchPrompt !== null) {
-        if (key === "<Enter>" || key === "<Backspace>" || key === "<Esc>") {
-          return false;
-        }
-        const handledPrompt = handleSearchPromptKey(view, key);
-        if (handledPrompt) {
-          event.preventDefault();
-          event.stopPropagation();
-          return true;
-        }
-      }
-
-      if (state.selectPrompt !== null) {
-        if (key === "<Enter>" || key === "<Backspace>" || key === "<Esc>") {
-          return false;
-        }
-        const handledPrompt = handleSelectPromptKey(view, key);
-        if (handledPrompt) {
-          event.preventDefault();
-          event.stopPropagation();
-          return true;
-        }
-      }
-
-      if (state.splitPrompt !== null) {
-        if (key === "<Enter>" || key === "<Backspace>" || key === "<Esc>") {
-          return false;
-        }
-        const handledPrompt = handleSplitPromptKey(view, key);
-        if (handledPrompt) {
-          event.preventDefault();
-          event.stopPropagation();
-          return true;
-        }
-      }
-
-      if (state.pipePrompt !== null) {
-        if (key === "<Enter>" || key === "<Backspace>" || key === "<Esc>") {
-          return false;
-        }
-        const handledPrompt = handlePipePromptKey(view, key);
-        if (handledPrompt) {
-          event.preventDefault();
-          event.stopPropagation();
-          return true;
-        }
       }
 
       if (key === "<Esc>") {
         return false;
       }
 
-      const mode = state.mode;
+      const mode = view.state.field(kakouneStateField).mode;
 
       if (mode === "insert") {
-        if (key !== "<A-;>" && !processor.hasInsertMapping(key)) {
+        if (key !== "<A-;>" && !view.state.field(processorField).hasInsertMapping(key)) {
           return false;
         }
       }
 
-      if (processKey(processor, view, key)) {
+      if (processKey(view, key)) {
         event.preventDefault();
         event.stopPropagation();
         return true;
@@ -277,16 +294,20 @@ const kakouneSelectionDecorations = EditorView.decorations.compute(
   }
 );
 
+const kakouneDrawnClass = EditorView.editorAttributes.of({ class: "cm-kakoune-drawn" });
+
+// A base theme applies to every editor of the page, hence the class; `:where`
+// keeps the rules as easy to override as without it.
 const kakouneBaseTheme = EditorView.baseTheme({
-  "&[data-kakoune-mode='select'] .cm-cursor, &[data-kakoune-mode='select'] .cm-cursor-primary, &[data-kakoune-mode='select'] .cm-cursor-secondary": {
+  "&:where(.cm-kakoune-drawn)[data-kakoune-mode='select'] .cm-cursor, &:where(.cm-kakoune-drawn)[data-kakoune-mode='select'] .cm-cursor-primary, &:where(.cm-kakoune-drawn)[data-kakoune-mode='select'] .cm-cursor-secondary": {
     borderLeft: "1ch solid var(--color-accent, var(--caret-color, currentColor))",
     opacity: "0.7",
     marginLeft: "0"
   },
-  "&[data-kakoune-mode='insert'] .cm-cursor, &[data-kakoune-mode='insert'] .cm-cursor-primary": {
+  "&:where(.cm-kakoune-drawn)[data-kakoune-mode='insert'] .cm-cursor, &:where(.cm-kakoune-drawn)[data-kakoune-mode='insert'] .cm-cursor-primary": {
     borderLeft: "1.5px solid var(--caret-color, currentColor)"
   },
-  "& .cm-selectionLayer > .cm-selectionBackground": {
+  "&:where(.cm-kakoune-drawn) .cm-selectionLayer > .cm-selectionBackground": {
     display: "none"
   }
 });
@@ -313,89 +334,56 @@ const kakouneBaseTheme = EditorView.baseTheme({
  */
 export function kakoune(options: KakouneOptions = {}): Extension {
   const initialMode = options.initialMode ?? "select";
-  const processor = new KakouneKeyProcessor(buildKakouneCommands());
 
   const extensions: Extension[] = [
     kakouneInitialModeFacet.of(initialMode),
     kakouneStateField,
     kakouneSelectionTypeField,
+    processorField,
     EditorState.allowMultipleSelections.of(true),
-    history(),
-    drawSelection(),
+    options.history ? kakouneHistoryFacet.of(options.history) : history(),
+    options.drawSelection === false
+      ? []
+      : [drawSelection(), kakouneSelectionDecorations, kakouneDrawnClass, kakouneBaseTheme],
     kakouneEditorAttributes,
     kakouneLineCursor,
-    kakouneSelectionDecorations,
-    kakouneBaseTheme,
+    createPromptHandler(),
+    compositionObserver(takesText),
+    EditorState.transactionFilter.of(tr => (isComposedInput(tr) && !takesText(tr.startState) ? [] : tr)),
     Prec.highest(
       keymap.of([
         {
           key: "Enter",
           run(view) {
-            const state = view.state.field(kakouneStateField);
-            if (state.searchPrompt !== null) {
-              return commitSearchPrompt(view);
-            }
-            if (state.selectPrompt !== null) {
-              return commitSelectPrompt(view);
-            }
-            if (state.splitPrompt !== null) {
-              return commitSplitPrompt(view);
-            }
-            if (state.pipePrompt !== null) {
-              return commitPipePrompt(view);
-            }
-
             // Swallow Enter in select mode so the default keymap doesn't insert a newline.
-            // It may still commit a `:` prompt or be the character of `f` or `r`.
-            return state.mode !== "insert" && (processKey(processor, view, "<Enter>") || true);
+            // It may still be the character of `f` or `r`.
+            return handlePromptKey(view, "<Enter>") ||
+              (!isKakouneMode(view.state, "insert") && (processKey(view, "<Enter>") || true));
           }
         },
         {
           key: "Backspace",
           run(view) {
-            const state = view.state.field(kakouneStateField);
-            if (state.searchPrompt !== null) {
-              return deleteSearchPromptChar(view);
-            }
-            if (state.selectPrompt !== null) {
-              return deleteSelectPromptChar(view);
-            }
-            if (state.splitPrompt !== null) {
-              return deleteSplitPromptChar(view);
-            }
-            if (state.pipePrompt !== null) {
-              return deletePipePromptChar(view);
-            }
-
             // Swallow Backspace in select mode so the default keymap doesn't delete
-            return state.mode !== "insert" && (processKey(processor, view, "<Backspace>") || true);
+            return handlePromptKey(view, "<Backspace>") ||
+              (!isKakouneMode(view.state, "insert") && (processKey(view, "<Backspace>") || true));
           }
         },
         {
           key: "Escape",
           run(view) {
-            const state = view.state.field(kakouneStateField);
-            if (state.searchPrompt !== null) {
-              return cancelSearchPrompt(view);
-            }
-            if (state.selectPrompt !== null) {
-              return cancelSelectPrompt(view);
-            }
-            if (state.splitPrompt !== null) {
-              return cancelSplitPrompt(view);
-            }
-            if (state.pipePrompt !== null) {
-              return cancelPipePrompt(view);
+            if (handlePromptKey(view, "<Esc>")) {
+              return true;
             }
 
-            processKey(processor, view, "<Esc>");
+            processKey(view, "<Esc>");
             return true;
           }
         }
       ])
     ),
     search(),
-    createKakouneHandler(processor)
+    createKakouneHandler()
   ];
 
   if (options.onWhichKey) {

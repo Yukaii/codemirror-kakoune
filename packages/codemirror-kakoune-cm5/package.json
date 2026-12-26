@@ -18,6 +18,7 @@
       "default": "./dist/wasm/index.js"
     }
   },
+  "sideEffects": false,
   "files": [
     "dist"
   ],

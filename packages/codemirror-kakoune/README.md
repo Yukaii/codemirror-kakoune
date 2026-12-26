@@ -47,6 +47,45 @@ const view = new EditorView({
 });
 ```
 
+### Using your own undo and selection drawing
+
+```typescript
+import { redo, undo } from "@codemirror/commands"; // or those of a collaborative editor
+
+kakoune({
+  history: { undo, redo }, // for `u` and `U`; kakoune() then adds no history() itself
+  drawSelection: false     // no selections and no block cursor from kakoune()
+});
+```
+
+With `drawSelection: false`, add `drawSelection()` or your own; the editor's `data-kakoune-mode`
+attribute (`select` or `insert`) helps to style the cursor. `<` and `>` follow CodeMirror's
+`indentUnit`.
+
+All options can change later, with `kakoune()` in a `Compartment`: the mode, an open prompt and
+pending keys stay. Changing `history` from the default to your own removes CodeMirror's history and
+the undo steps in it, though. To switch without losing them, always pass `history`, and add
+`history()` of `@codemirror/commands` yourself, outside the compartment.
+
+By default, CodeMirror decides what an undo step is: an insertion typed with pauses of more than
+half a second takes several `u`.
+
+### Commands that need a callback
+
+The JavaScript engine has no shell and no files, so these keys work only if you handle them:
+
+| Keys | Options |
+| :--- | :--- |
+| `\|`, `<a-\|>` | `onPipe` |
+| `:` | `onExecuteCommand`, `onGotoFile` (`:e`) or `onGotoBuffer` (`:b`) |
+
+Without them the key does nothing except set `getKakouneState(state).commandError`, until the
+next key. Prompts have no UI of their own: draw that of `|` from `pipePrompt` in the same state.
+
+`onPipe` may return a promise. The editor stays usable until its output is there, which then
+replaces the selections `|` was used on, wherever they are by then. If their text changed
+meanwhile, or the promise is rejected, nothing is replaced and `commandError` says why.
+
 ---
 
 ## Real Kakoune (WebAssembly)
